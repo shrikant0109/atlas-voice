@@ -256,21 +256,31 @@ class SpeechEngine:
         return math.sqrt(mean_sq) / 32768.0
 
     # ── Wake word detection ──────────────────────────────────────────────────
-    def listen_for_wake_word(self, stop_event: threading.Event) -> Optional[str]:
-        """Block until a wake word is heard. Returns optional trailing command spoken in the same breath."""
+    def listen_for_wake_word(
+        self,
+        stop_event: threading.Event,
+        interrupt_event: Optional[threading.Event] = None,
+    ) -> Optional[str]:
+        """Block until a wake word is heard or interrupt_event is set."""
         if self._vosk_rec is not None:
-            return self._listen_wake_vosk(stop_event)
-        return self._listen_wake_fallback(stop_event)
+            return self._listen_wake_vosk(stop_event, interrupt_event)
+        return self._listen_wake_fallback(stop_event, interrupt_event)
 
-    def _listen_wake_vosk(self, stop_event: threading.Event) -> Optional[str]:
+    def _listen_wake_vosk(
+        self,
+        stop_event: threading.Event,
+        interrupt_event: Optional[threading.Event] = None,
+    ) -> Optional[str]:
         wake_list = expand_wake_words(self.config.wake_words)
         self._vosk_rec.Reset()
         while not stop_event.is_set():
+            if interrupt_event is not None and interrupt_event.is_set():
+                return None
             if self._tts_speaking.is_set():
                 time.sleep(0.05)
                 continue
             try:
-                chunk = self._audio_q.get(timeout=0.2)
+                chunk = self._audio_q.get(timeout=0.1)
             except queue.Empty:
                 continue
 
@@ -289,7 +299,7 @@ class SpeechEngine:
                 matched, _ = match_wake_word(partial, wake_list)
                 if matched:
                     logger.info("Wake word matched (partial): %s", partial)
-                    # Wait briefly for any trailing command spoken right after "Hey Atlas..."
+                    # Wait briefly for any trailing command spoken right after "Hey Argon..."
                     time.sleep(0.35)
                     extra_pcm = self.record_utterance(
                         stop_event, wait_timeout=1.2, max_seconds=self.config.max_command_seconds
@@ -300,14 +310,20 @@ class SpeechEngine:
                     return ""
         return None
 
-    def _listen_wake_fallback(self, stop_event: threading.Event) -> Optional[str]:
+    def _listen_wake_fallback(
+        self,
+        stop_event: threading.Event,
+        interrupt_event: Optional[threading.Event] = None,
+    ) -> Optional[str]:
         """Energy-gated fallback wake word detector when Vosk model isn't downloaded yet."""
         wake_list = expand_wake_words(self.config.wake_words)
         while not stop_event.is_set():
+            if interrupt_event is not None and interrupt_event.is_set():
+                return None
             if self._tts_speaking.is_set():
                 time.sleep(0.05)
                 continue
-            pcm = self.record_utterance(stop_event, wait_timeout=0.8, max_seconds=5.0)
+            pcm = self.record_utterance(stop_event, wait_timeout=0.4, max_seconds=5.0)
             if not pcm:
                 continue
             text = self.transcribe(pcm)

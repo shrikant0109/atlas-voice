@@ -3,7 +3,7 @@
   "gemini_model": "gemini-helium",
   "fallback_models": ["gemini-3.5-flash-lite", "gemini-4-hydrogen"],
   "wake_words": ["hey argon", "argon", "hey atlas", "atlas"],
-  "push_to_talk_hotkey": "ctrl+alt+space",
+  "push_to_talk_hotkey": "f9",
   "stt_engine": "auto",
   "language": "en-IN",
   "tts_enabled": true,

@@ -39,6 +39,7 @@ class AtlasHUD:
     def __init__(
         self,
         assistant_name: str = "Argon",
+        activate_key: str = "F9",
         opacity: float = 0.96,
         tts_enabled: bool = True,
         on_toggle_pause: Optional[Callable[[], None]] = None,
@@ -52,6 +53,7 @@ class AtlasHUD:
         on_confirm_choice: Optional[Callable[[bool], None]] = None,
     ) -> None:
         self._assistant_name = assistant_name
+        self._activate_key = activate_key
         self.opacity = max(0.55, min(opacity, 1.0))
         self._tts_enabled = tts_enabled
 
@@ -208,7 +210,7 @@ class AtlasHUD:
         )
         name_lbl.pack(fill="x")
 
-        self._status_var = tk.StringVar(value=f'Say "Hey {self._assistant_name}"')
+        self._status_var = tk.StringVar(value=f'Press {self._activate_key} or "Hey {self._assistant_name}"')
         self._status_lbl = tk.Label(
             title_col,
             textvariable=self._status_var,
@@ -225,8 +227,15 @@ class AtlasHUD:
             w.bind("<ButtonPress-1>", self._start_drag)
             w.bind("<B1-Motion>", self._on_drag)
 
-        # Crisp icon buttons on pill
-        self._make_pill_btn(bar, "🎙", "Talk now (Ctrl+Alt+Space)", lambda: self._safe_call(self.on_trigger_listen))
+        # Prominent one-click Activate button + crisp utility icons
+        self._make_action_btn(
+            bar,
+            f"🎙 {self._activate_key}",
+            "#0ea5e9",
+            "#38bdf8",
+            "#0b1220",
+            lambda: self._safe_call(self.on_trigger_listen),
+        ).pack(side="left", padx=(0, 6))
         self._tts_btn = self._make_pill_btn(
             bar,
             "🔊" if self._tts_enabled else "🔇",
@@ -393,7 +402,10 @@ class AtlasHUD:
         root.geometry(f"+{x}+20")
 
         # Seed welcome line in feed
-        self._append_chat("assistant", f"{self._assistant_name} ready. Say \"Hey {self._assistant_name}\" or press Ctrl+Alt+Space.")
+        self._append_chat(
+            "assistant",
+            f'{self._assistant_name} ready. Press {self._activate_key} (or click 🎙 {self._activate_key}) or say "Hey {self._assistant_name}".',
+        )
 
         root.after(60, self._poll_queue)
         root.after(65, self._animate_tick)
@@ -507,7 +519,7 @@ class AtlasHUD:
                         self._outer.config(bg=color if state != "idle" else self._border_idle)
                     if self._status_var:
                         default_lbl = (
-                            f'Say "Hey {self._assistant_name}"'
+                            f'Press {self._activate_key} or "Hey {self._assistant_name}"'
                             if state == "idle"
                             else STATE_LABELS.get(state, state.title())
                         )

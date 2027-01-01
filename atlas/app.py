@@ -91,6 +91,7 @@ class AtlasApp:
         if config.show_hud:
             self.hud = AtlasHUD(
                 assistant_name=config.assistant_name,
+                activate_key=config.push_to_talk_hotkey.upper(),
                 opacity=config.hud_opacity,
                 tts_enabled=config.tts_enabled,
                 on_toggle_pause=self.toggle_pause,
@@ -153,7 +154,8 @@ class AtlasApp:
     # ── Callbacks ────────────────────────────────────────────────────────────
     def _set_state(self, state: str, label: str = "") -> None:
         if state == "idle" and not label:
-            label = f'Say "{self.config.wake_words[0].title()}"'
+            key_lbl = self.config.push_to_talk_hotkey.upper()
+            label = f'Press {key_lbl} or "Hey {self.config.assistant_name}"'
         if self.hud:
             self.hud.set_state(state, label)
 
@@ -525,7 +527,11 @@ class AtlasApp:
 
             # Always-listening wake word mode
             self._set_state("idle")
-            trailing = self.speech.listen_for_wake_word(self.stop_event)
+            trailing = self.speech.listen_for_wake_word(
+                self.stop_event, interrupt_event=self.manual_listen_event
+            )
+            if self.manual_listen_event.is_set():
+                continue
             if self.stop_event.is_set() or self.paused.is_set() or trailing is None:
                 continue
 
@@ -539,8 +545,15 @@ class AtlasApp:
         try:
             import keyboard  # type: ignore
 
-            keyboard.add_hotkey(self.config.push_to_talk_hotkey, self.trigger_listen)
-            self.logger.info("Registered global hotkey: %s", self.config.push_to_talk_hotkey)
+            primary = (self.config.push_to_talk_hotkey or "f9").strip().lower()
+            keyboard.add_hotkey(primary, self.trigger_listen)
+            self.logger.info("Registered global activate key: %s", primary.upper())
+            if primary != "ctrl+alt+space":
+                try:
+                    keyboard.add_hotkey("ctrl+alt+space", self.trigger_listen)
+                    self.logger.info("Registered backup hotkey: CTRL+ALT+SPACE")
+                except Exception:
+                    pass
         except Exception as exc:
             self.logger.warning("Global hotkey unavailable (%s).", exc)
 

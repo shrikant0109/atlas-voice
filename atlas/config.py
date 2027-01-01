@@ -69,7 +69,7 @@ class AtlasConfig:
     gemini_model: str = "gemini-helium"
     fallback_models: List[str] = field(default_factory=lambda: ["gemini-3.5-flash-lite", "gemini-4-hydrogen"])
     wake_words: List[str] = field(default_factory=lambda: ["hey argon", "argon", "hey atlas", "atlas"])
-    push_to_talk_hotkey: str = "ctrl+alt+space"
+    push_to_talk_hotkey: str = "f9"
     stt_engine: str = "auto"  # "auto" | "vosk" | "google"
     vosk_model_path: str = ""
     language: str = "en-IN"
@@ -148,7 +148,7 @@ def load_config(config_path: Path | None = None) -> AtlasConfig:
         fallback_models=fallback_models,
         wake_words=wake_words or ["hey argon", "argon", "hey atlas", "atlas"],
         push_to_talk_hotkey=os.getenv(
-            "ATLAS_HOTKEY", str(file_data.get("push_to_talk_hotkey", "ctrl+alt+space"))
+            "ATLAS_HOTKEY", str(file_data.get("push_to_talk_hotkey", "f9"))
         ).strip(),
         stt_engine=os.getenv("ATLAS_STT_ENGINE", str(file_data.get("stt_engine", "auto"))).strip().lower(),
         vosk_model_path=os.getenv("VOSK_MODEL_PATH", str(file_data.get("vosk_model_path", ""))).strip(),
