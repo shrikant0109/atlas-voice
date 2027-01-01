@@ -1,4 +1,4 @@
-"""Main application orchestrator for Atlas Voice."""
+"""Main application orchestrator for Argon / Atlas Voice."""
 
 from __future__ import annotations
 
@@ -36,6 +36,33 @@ def _setup_logging(config: AtlasConfig) -> None:
     )
 
 
+def _friendly_action_phrase(desc: str) -> str:
+    """Turn a tool call log string into a crisp spoken status update."""
+    name = desc.split("(", 1)[0].strip()
+    m_app = re.search(r"app_name=['\"]([^'\"]+)['\"]", desc)
+    m_q = re.search(r"query=['\"]([^'\"]+)['\"]", desc)
+    m_url = re.search(r"url=['\"]([^'\"]+)['\"]", desc)
+    if name == "open_app" and m_app:
+        return f"Opening {m_app.group(1)}."
+    if name == "close_app" and m_app:
+        return f"Closing {m_app.group(1)}."
+    if name == "web_search" and m_q:
+        return f"Searching for {m_q.group(1)}."
+    if name == "open_url" and m_url:
+        return f"Opening {m_url.group(1)}."
+    if name == "look_at_screen":
+        return "Looking at your screen."
+    if name == "take_screenshot":
+        return "Taking a screenshot."
+    if name == "search_files":
+        return "Searching your files."
+    if name == "run_shell_command":
+        return "Running command."
+    if name == "set_assistant_name":
+        return "Updating my name."
+    return ""
+
+
 class AtlasApp:
     """Coordinates wake-word listening, hotkey trigger, fast router, Gemini brain, TTS, and HUD."""
 
@@ -51,11 +78,30 @@ class AtlasApp:
 
         self._cmd_lock = threading.Lock()
         self._text_q: queue.Queue[str] = queue.Queue()
+        self._last_announced = ""
 
         # Interactive confirmation synchronization (supports BOTH HUD buttons and voice yes/no)
         self._confirm_lock = threading.Lock()
         self._confirm_event = threading.Event()
         self._confirm_result: Optional[bool] = None
+
+        # Wire HUD first so SpeechEngine callbacks can stream live mic levels & speaking state
+        self.hud: Optional[AtlasHUD] = None
+        if config.show_hud:
+            self.hud = AtlasHUD(
+                assistant_name=config.assistant_name,
+                opacity=config.hud_opacity,
+                tts_enabled=config.tts_enabled,
+                on_toggle_pause=self.toggle_pause,
+                on_toggle_tts=self.toggle_tts,
+                on_toggle_dictation=self.toggle_dictation,
+                on_test_voice=self.test_voice,
+                on_trigger_listen=self.trigger_listen,
+                on_text_command=self.enqueue_text_command,
+                on_reset_context=self.reset_context,
+                on_quit=self.shutdown,
+                on_confirm_choice=self.resolve_confirmation,
+            )
 
         # Wire subsystems
         self.safety = SafetyGuard(config, confirm_cb=self._confirm_action)
@@ -64,18 +110,11 @@ class AtlasApp:
         self.system = SystemActions(config, self.safety)
         self.files_shell = FileAndShellActions(config, self.safety)
         self.fast = FastCommandRouter(self.apps, self.inputs, self.system)
-        self.speech = SpeechEngine(config)
-
-        self.hud: Optional[AtlasHUD] = None
-        if config.show_hud:
-            self.hud = AtlasHUD(
-                opacity=config.hud_opacity,
-                on_toggle_pause=self.toggle_pause,
-                on_trigger_listen=self.trigger_listen,
-                on_text_command=self.enqueue_text_command,
-                on_quit=self.shutdown,
-                on_confirm_choice=self.resolve_confirmation,
-            )
+        self.speech = SpeechEngine(
+            config,
+            on_level=self._on_mic_level,
+            on_speaking_change=self._on_speaking_change,
+        )
 
         self.brain = AtlasBrain(
             config=config,
@@ -99,6 +138,8 @@ class AtlasApp:
         self.config.wake_words = new_wake_words
         save_config_updates({"assistant_name": display_name, "wake_words": new_wake_words})
         self.speech.reload_wake_words()
+        if self.hud:
+            self.hud.set_assistant_name(display_name)
         self._set_state("idle", f'Say "Hey {display_name}"')
         return {
             "ok": True,
@@ -114,10 +155,33 @@ class AtlasApp:
         if self.hud:
             self.hud.set_state(state, label)
 
+    def _on_mic_level(self, level: float) -> None:
+        if self.hud:
+            self.hud.set_mic_level(level)
+
+    def _on_speaking_change(self, speaking: bool, text: str) -> None:
+        if speaking:
+            short = text if len(text) <= 34 else text[:31] + "..."
+            self._set_state("speaking", short)
+        else:
+            if self.paused.is_set():
+                self._set_state("paused")
+            elif self.dictation_mode:
+                self._set_state("dictating")
+            elif time.monotonic() < self.follow_up_until:
+                self._set_state("listening", "Listening (follow-up)...")
+            else:
+                self._set_state("idle")
+
     def _on_action(self, desc: str) -> None:
         self.logger.info("Action: %s", desc)
         if self.hud:
             self.hud.set_action(desc)
+        phrase = _friendly_action_phrase(desc)
+        if phrase and phrase != self._last_announced:
+            self._last_announced = phrase
+            self._set_state("thinking", phrase)
+            self.speech.speak(phrase)
 
     def toggle_pause(self) -> None:
         if self.paused.is_set():
@@ -133,6 +197,37 @@ class AtlasApp:
             if self.hud:
                 self.hud.set_paused(True)
             self.speech.speak("Microphone paused.")
+
+    def toggle_tts(self) -> None:
+        new_state = not self.speech.tts_enabled
+        self.speech.set_tts_enabled(new_state)
+        self.config.tts_enabled = new_state
+        if self.hud:
+            self.hud.set_tts_enabled(new_state)
+            self.hud.set_action("Voice replies ON" if new_state else "Voice replies MUTED")
+        if new_state:
+            self.speech.speak("Voice replies enabled.")
+
+    def toggle_dictation(self) -> None:
+        self.dictation_mode = not self.dictation_mode
+        if self.hud:
+            self.hud.set_dictating(self.dictation_mode)
+        if self.dictation_mode:
+            self.follow_up_until = time.monotonic() + 60.0
+            self._respond("Dictation mode on. Speak to type.")
+        else:
+            self.follow_up_until = time.monotonic() + self.config.follow_up_seconds
+            self._respond("Dictation mode off.")
+
+    def test_voice(self) -> None:
+        msg = f"Hi! I am {self.config.assistant_name}. Voice output is working."
+        if self.hud:
+            self.hud.set_reply(msg)
+        self.speech.speak(msg, force=True)
+
+    def reset_context(self) -> None:
+        self.brain.reset_context()
+        self._respond("Conversation context cleared.")
 
     def trigger_listen(self) -> None:
         if self.paused.is_set():
@@ -160,9 +255,6 @@ class AtlasApp:
             self.speech.play_chime("confirm")
             self.speech.speak(f"{title}. Say yes to approve or no to cancel.")
 
-            # Background voice listener for confirmation reply
-            voice_done = threading.Event()
-
             def _listen_yes_no() -> None:
                 deadline = time.monotonic() + 25.0
                 while not self._confirm_event.is_set() and not self.stop_event.is_set() and time.monotonic() < deadline:
@@ -178,7 +270,6 @@ class AtlasApp:
                     if any(w in heard.split() for w in ("no", "cancel", "stop", "abort", "nope", "deny")):
                         self.resolve_confirmation(False)
                         return
-                voice_done.set()
 
             vt = threading.Thread(target=_listen_yes_no, daemon=True)
             vt.start()
@@ -199,6 +290,7 @@ class AtlasApp:
         if not cleaned:
             return
         with self._cmd_lock:
+            self._last_announced = ""
             self.logger.info("Command: %s", cleaned)
             if self.hud:
                 self.hud.set_transcript(cleaned)
@@ -208,24 +300,32 @@ class AtlasApp:
                 low = re.sub(r"[.!?,]+$", "", cleaned.lower()).strip()
                 if low in {"stop dictation", "exit dictation", "end dictation"}:
                     self.dictation_mode = False
+                    if self.hud:
+                        self.hud.set_dictating(False)
                     self._respond("Dictation mode off.")
                     return
                 res = self.inputs.type_text(cleaned + " ")
                 if not res.get("ok"):
                     self._respond(res.get("error", "Typing failed."))
+                elif self.hud:
+                    self.hud.set_action(f"Typed: {cleaned[:40]}")
                 self.follow_up_until = time.monotonic() + 20.0
                 return
 
-            self._set_state("thinking")
+            self._set_state("thinking", "Working on it...")
 
             # 1. Instant local fast-path router
             fast_res = self.fast.try_handle(cleaned)
             if fast_res.handled:
                 if fast_res.control == "dictation_on":
                     self.dictation_mode = True
+                    if self.hud:
+                        self.hud.set_dictating(True)
                     self.follow_up_until = time.monotonic() + 60.0
                 elif fast_res.control == "dictation_off":
                     self.dictation_mode = False
+                    if self.hud:
+                        self.hud.set_dictating(False)
                 elif fast_res.control == "sleep_mode":
                     self.follow_up_until = 0.0
                 elif fast_res.control == "reset_context":
@@ -234,23 +334,32 @@ class AtlasApp:
                     self._respond(fast_res.reply, block=True)
                     self.shutdown()
                     return
-                self._respond(fast_res.reply)
+                if self.hud:
+                    self.hud.set_action(f"fast → {fast_res.reply}")
+                self._respond(fast_res.reply, block=True)
                 if fast_res.control != "sleep_mode":
                     self.follow_up_until = time.monotonic() + self.config.follow_up_seconds
                 return
 
             # 2. Gemini Interactions API brain for natural, multi-step, or visual commands
+            self._set_state("thinking", f"{self.config.assistant_name} is thinking...")
             reply = self.brain.process(cleaned)
-            self._respond(reply)
+            self._respond(reply, block=True)
             self.follow_up_until = time.monotonic() + self.config.follow_up_seconds
 
     def _respond(self, reply: str, block: bool = False) -> None:
-        self.logger.info("Atlas: %s", reply)
+        self.logger.info("%s: %s", self.config.assistant_name, reply)
         if self.hud:
             self.hud.set_reply(reply)
-        self._set_state("speaking")
+        short = reply if len(reply) <= 34 else reply[:31] + "..."
+        self._set_state("speaking", short)
         self.speech.speak(reply, block=block)
-        if self.dictation_mode:
+        if not block:
+            # _on_speaking_change will restore the state when TTS finishes.
+            return
+        if self.paused.is_set():
+            self._set_state("paused")
+        elif self.dictation_mode:
             self._set_state("dictating")
         elif time.monotonic() < self.follow_up_until:
             self._set_state("listening", "Listening (follow-up)...")
@@ -273,7 +382,7 @@ class AtlasApp:
             self.logger.error("Could not start microphone: %s", exc)
             self._set_state("error", "No mic found")
             if self.hud:
-                self.hud.set_reply(f"Microphone error: {exc}. You can still type commands in the drawer.")
+                self.hud.set_reply(f"Microphone error: {exc}. You can still type commands in the panel.")
             return
 
         mode_msg = (
@@ -285,10 +394,6 @@ class AtlasApp:
             mode_msg,
             self.config.wake_words,
         )
-        if self.hud:
-            self.hud.set_reply(
-                f"Ready ({mode_msg}). Say '{self.config.wake_words[0]}' or press {self.config.push_to_talk_hotkey}."
-            )
         self.speech.speak(f"{self.config.assistant_name} is ready. Say {self.config.wake_words[0]} anytime.")
 
         while not self.stop_event.is_set():
@@ -302,7 +407,9 @@ class AtlasApp:
                 self.manual_listen_event.clear()
                 if was_manual:
                     self.speech.play_chime("wake")
-                self._set_state("dictating" if self.dictation_mode else "listening")
+                    self._set_state("listening", "Yes? Listening...")
+                else:
+                    self._set_state("dictating" if self.dictation_mode else "listening")
                 wait = 6.0 if was_manual else max(1.0, min(self.follow_up_until - time.monotonic(), 5.0))
                 pcm = self.speech.record_utterance(self.stop_event, wait_timeout=wait)
                 if pcm:
@@ -312,7 +419,7 @@ class AtlasApp:
                         self.handle_command(text)
                     else:
                         if was_manual:
-                            self.speech.speak("I didn't catch that.")
+                            self._respond("I didn't catch that.")
                 elif not self.dictation_mode and time.monotonic() >= self.follow_up_until:
                     self._set_state("idle")
                 continue
@@ -347,8 +454,10 @@ class AtlasApp:
         if self.hud:
             self.hud.run()
         else:
-            # Headless console mode
-            print(f"Atlas Voice running (headless). Wake words: {self.config.wake_words}. Press Ctrl+C to exit.")
+            print(
+                f"{self.config.assistant_name} Voice running (headless). "
+                f"Wake words: {self.config.wake_words}. Press Ctrl+C to exit."
+            )
             try:
                 while not self.stop_event.is_set():
                     time.sleep(0.5)
@@ -358,7 +467,7 @@ class AtlasApp:
     def shutdown(self) -> None:
         if self.stop_event.is_set():
             return
-        self.logger.info("Shutting down Atlas Voice...")
+        self.logger.info("Shutting down %s Voice...", self.config.assistant_name)
         self.stop_event.set()
         self._confirm_event.set()
         self.speech.close()

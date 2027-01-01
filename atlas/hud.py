@@ -1,86 +1,138 @@
-"""Sleek always-on-top floating pill HUD for Atlas Voice (stdlib Tkinter)."""
+"""Modern Windows 11-style floating pill & expandable Control Center HUD for Argon Voice."""
 
 from __future__ import annotations
 
+import datetime
+import math
+import platform
 import queue
 import threading
 import tkinter as tk
 from typing import Callable, Optional
 
 STATE_COLORS = {
-    "idle": "#64748b",       # slate
+    "idle": "#38bdf8",       # calm cyan accent
     "listening": "#10b981",  # emerald
     "thinking": "#f59e0b",   # amber
-    "speaking": "#38bdf8",   # sky
-    "dictating": "#a855f7",  # violet
-    "confirm": "#ef4444",    # red
-    "paused": "#475569",     # muted
-    "error": "#f43f5e",      # rose
+    "speaking": "#22d3ee",   # bright sky/cyan
+    "dictating": "#c084fc",  # purple
+    "confirm": "#f43f5e",    # rose/red
+    "paused": "#64748b",     # muted slate
+    "error": "#ef4444",      # red
 }
 
 STATE_LABELS = {
-    "idle": "Say \"Hey Atlas\"",
+    "idle": 'Say "Hey Argon"',
     "listening": "Listening...",
     "thinking": "Thinking...",
     "speaking": "Speaking...",
-    "dictating": "Dictating...",
-    "confirm": "Confirm action",
-    "paused": "Mic paused",
+    "dictating": "Dictating — speak to type",
+    "confirm": "Approval needed",
+    "paused": "Microphone paused",
     "error": "Error",
 }
 
 
 class AtlasHUD:
-    """Thread-safe floating desktop pill with expandable drawer and confirmation bar."""
+    """Thread-safe floating desktop pill with animated waveform, live chat feed, mic meter, and quick controls."""
 
     def __init__(
         self,
-        opacity: float = 0.94,
+        assistant_name: str = "Argon",
+        opacity: float = 0.96,
+        tts_enabled: bool = True,
         on_toggle_pause: Optional[Callable[[], None]] = None,
+        on_toggle_tts: Optional[Callable[[], None]] = None,
+        on_toggle_dictation: Optional[Callable[[], None]] = None,
+        on_test_voice: Optional[Callable[[], None]] = None,
         on_trigger_listen: Optional[Callable[[], None]] = None,
         on_text_command: Optional[Callable[[str], None]] = None,
+        on_reset_context: Optional[Callable[[], None]] = None,
         on_quit: Optional[Callable[[], None]] = None,
         on_confirm_choice: Optional[Callable[[bool], None]] = None,
     ) -> None:
-        self.opacity = max(0.5, min(opacity, 1.0))
+        self._assistant_name = assistant_name
+        self.opacity = max(0.55, min(opacity, 1.0))
+        self._tts_enabled = tts_enabled
+
         self.on_toggle_pause = on_toggle_pause
+        self.on_toggle_tts = on_toggle_tts
+        self.on_toggle_dictation = on_toggle_dictation
+        self.on_test_voice = on_test_voice
         self.on_trigger_listen = on_trigger_listen
         self.on_text_command = on_text_command
+        self.on_reset_context = on_reset_context
         self.on_quit = on_quit
         self.on_confirm_choice = on_confirm_choice
 
         self._ui_q: queue.Queue[tuple] = queue.Queue()
         self._expanded = False
         self._drag_offset = (0, 0)
-        self._pulse_on = False
+        self._anim_phase = 0.0
         self._current_state = "idle"
+        self._mic_level = 0.0
+        self._paused = False
+        self._dictating = False
 
+        # Palette
+        self._bg = "#0b1220"
+        self._surface = "#111b2e"
+        self._card = "#162238"
+        self._border_idle = "#23324d"
+        self._fg = "#f1f5f9"
+        self._muted = "#94a3b8"
+        self._accent = "#38bdf8"
+
+        # Tk widgets
         self.root: Optional[tk.Tk] = None
-        self._dot_id = None
-        self._dot_canvas: Optional[tk.Canvas] = None
+        self._outer: Optional[tk.Frame] = None
+        self._wave_canvas: Optional[tk.Canvas] = None
+        self._wave_bars: list[int] = []
+        self._name_var: Optional[tk.StringVar] = None
         self._status_var: Optional[tk.StringVar] = None
-        self._transcript_var: Optional[tk.StringVar] = None
-        self._reply_var: Optional[tk.StringVar] = None
-        self._action_var: Optional[tk.StringVar] = None
+        self._status_lbl: Optional[tk.Label] = None
+        self._tts_btn: Optional[tk.Button] = None
+        self._pause_btn: Optional[tk.Button] = None
+        self._expand_btn: Optional[tk.Button] = None
+        self._dictate_btn: Optional[tk.Button] = None
         self._drawer: Optional[tk.Frame] = None
+        self._meter_canvas: Optional[tk.Canvas] = None
+        self._meter_bar: Optional[int] = None
+        self._meter_pct_var: Optional[tk.StringVar] = None
+        self._chat: Optional[tk.Text] = None
         self._confirm_frame: Optional[tk.Frame] = None
         self._confirm_title_var: Optional[tk.StringVar] = None
         self._confirm_detail_var: Optional[tk.StringVar] = None
         self._entry: Optional[tk.Entry] = None
-        self._pause_btn: Optional[tk.Button] = None
+        self._placeholder_active = True
 
     # ── Thread-safe public API ───────────────────────────────────────────────
     def set_state(self, state: str, label: str = "") -> None:
         self._ui_q.put(("state", state, label))
 
+    def set_assistant_name(self, name: str) -> None:
+        self._ui_q.put(("name", name))
+
     def set_transcript(self, text: str) -> None:
-        self._ui_q.put(("transcript", text))
+        self._ui_q.put(("chat", "user", text))
 
     def set_reply(self, text: str) -> None:
-        self._ui_q.put(("reply", text))
+        self._ui_q.put(("chat", "assistant", text))
 
     def set_action(self, text: str) -> None:
-        self._ui_q.put(("action", text))
+        self._ui_q.put(("chat", "action", text))
+
+    def set_mic_level(self, level: float) -> None:
+        self._ui_q.put(("level", max(0.0, min(1.0, float(level)))))
+
+    def set_tts_enabled(self, enabled: bool) -> None:
+        self._ui_q.put(("tts", bool(enabled)))
+
+    def set_paused(self, paused: bool) -> None:
+        self._ui_q.put(("paused", bool(paused)))
+
+    def set_dictating(self, active: bool) -> None:
+        self._ui_q.put(("dictating", bool(active)))
 
     def show_confirmation(self, title: str, detail: str) -> None:
         self._ui_q.put(("confirm_show", title, detail))
@@ -88,8 +140,8 @@ class AtlasHUD:
     def hide_confirmation(self) -> None:
         self._ui_q.put(("confirm_hide",))
 
-    def set_paused(self, paused: bool) -> None:
-        self._ui_q.put(("paused", paused))
+    def clear_chat(self) -> None:
+        self._ui_q.put(("clear_chat",))
 
     def stop(self) -> None:
         self._ui_q.put(("quit",))
@@ -97,9 +149,17 @@ class AtlasHUD:
     # ── Mainloop ─────────────────────────────────────────────────────────────
     def run(self) -> None:
         """Start the Tkinter event loop (call on main thread)."""
+        if platform.system() == "Windows":
+            try:
+                import ctypes
+
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
         root = tk.Tk()
         self.root = root
-        root.title("Atlas Voice")
+        root.title(f"{self._assistant_name} Voice")
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         try:
@@ -107,131 +167,330 @@ class AtlasHUD:
         except tk.TclError:
             pass
 
-        bg = "#0f172a"
-        surface = "#1e293b"
-        border = "#334155"
-        fg = "#f1f5f9"
-        muted = "#94a3b8"
-        accent = "#38bdf8"
+        # Dynamic accent border frame
+        self._outer = tk.Frame(root, bg=self._border_idle, padx=2, pady=2)
+        self._outer.pack(fill="both", expand=True)
 
-        root.configure(bg=border)
-        container = tk.Frame(root, bg=bg, padx=1, pady=1)
-        container.pack(fill="both", expand=True, padx=1, pady=1)
+        container = tk.Frame(self._outer, bg=self._bg)
+        container.pack(fill="both", expand=True)
 
-        # Compact top pill bar
-        bar = tk.Frame(container, bg=bg, padx=12, pady=8)
+        # ── Compact Top Pill Bar ─────────────────────────────────────────────
+        bar = tk.Frame(container, bg=self._bg, padx=14, pady=10)
         bar.pack(fill="x")
 
-        self._dot_canvas = tk.Canvas(bar, width=16, height=16, bg=bg, highlightthickness=0, cursor="hand2")
-        self._dot_canvas.pack(side="left", padx=(0, 8))
-        self._dot_id = self._dot_canvas.create_oval(3, 3, 13, 13, fill=STATE_COLORS["idle"], outline="")
-        self._dot_canvas.bind("<Button-1>", lambda _e: self._safe_call(self.on_trigger_listen))
+        # Animated 5-bar waveform button (click to talk)
+        self._wave_canvas = tk.Canvas(
+            bar, width=30, height=24, bg=self._bg, highlightthickness=0, cursor="hand2"
+        )
+        self._wave_canvas.pack(side="left", padx=(0, 10))
+        self._wave_bars = []
+        for i in range(5):
+            x0 = 2 + i * 6
+            bar_id = self._wave_canvas.create_rectangle(
+                x0, 9, x0 + 3, 15, fill=STATE_COLORS["idle"], outline=""
+            )
+            self._wave_bars.append(bar_id)
+        self._wave_canvas.bind("<Button-1>", lambda _e: self._safe_call(self.on_trigger_listen))
 
-        self._status_var = tk.StringVar(value=STATE_LABELS["idle"])
-        status_lbl = tk.Label(
-            bar,
-            textvariable=self._status_var,
-            bg=bg,
-            fg=fg,
-            font=("Segoe UI", 10, "bold"),
+        # Name + live status column (draggable)
+        title_col = tk.Frame(bar, bg=self._bg)
+        title_col.pack(side="left", fill="x", expand=True, padx=(0, 12))
+
+        self._name_var = tk.StringVar(value=self._assistant_name.upper())
+        name_lbl = tk.Label(
+            title_col,
+            textvariable=self._name_var,
+            bg=self._bg,
+            fg=self._accent,
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
             cursor="fleur",
         )
-        status_lbl.pack(side="left", padx=(0, 12))
+        name_lbl.pack(fill="x")
 
-        # Drag handle on bar & status label
-        for widget in (bar, status_lbl):
-            widget.bind("<ButtonPress-1>", self._start_drag)
-            widget.bind("<B1-Motion>", self._on_drag)
+        self._status_var = tk.StringVar(value=f'Say "Hey {self._assistant_name}"')
+        self._status_lbl = tk.Label(
+            title_col,
+            textvariable=self._status_var,
+            bg=self._bg,
+            fg=self._fg,
+            font=("Segoe UI", 10, "bold"),
+            anchor="w",
+            width=26,
+            cursor="fleur",
+        )
+        self._status_lbl.pack(fill="x")
 
-        # Mini controls
-        btn_style = {"bg": bg, "fg": muted, "activebackground": surface, "activeforeground": fg, "bd": 0, "cursor": "hand2", "font": ("Segoe UI", 9)}
+        for w in (bar, title_col, name_lbl, self._status_lbl):
+            w.bind("<ButtonPress-1>", self._start_drag)
+            w.bind("<B1-Motion>", self._on_drag)
 
-        mic_btn = tk.Button(bar, text="Mic", command=lambda: self._safe_call(self.on_trigger_listen), **btn_style)
-        mic_btn.pack(side="left", padx=2)
+        # Crisp icon buttons on pill
+        self._make_pill_btn(bar, "🎙", "Talk now (Ctrl+Alt+Space)", lambda: self._safe_call(self.on_trigger_listen))
+        self._tts_btn = self._make_pill_btn(
+            bar,
+            "🔊" if self._tts_enabled else "🔇",
+            "Toggle voice replies",
+            lambda: self._safe_call(self.on_toggle_tts),
+        )
+        self._pause_btn = self._make_pill_btn(
+            bar, "⏸", "Pause / resume mic", lambda: self._safe_call(self.on_toggle_pause)
+        )
+        self._expand_btn = self._make_pill_btn(bar, "▾", "Open control panel", self._toggle_drawer)
+        self._make_pill_btn(bar, "✕", "Close", lambda: self._safe_call(self.on_quit), hover_bg="#7f1d1d")
 
-        self._pause_btn = tk.Button(bar, text="Pause", command=lambda: self._safe_call(self.on_toggle_pause), **btn_style)
-        self._pause_btn.pack(side="left", padx=2)
-
-        expand_btn = tk.Button(bar, text="v", command=self._toggle_drawer, **btn_style)
-        expand_btn.pack(side="left", padx=(4, 2))
-
-        close_btn = tk.Button(bar, text="x", command=lambda: self._safe_call(self.on_quit), **btn_style)
-        close_btn.pack(side="left", padx=(2, 0))
-
-        # Confirmation banner (hidden unless risky action requested)
-        self._confirm_frame = tk.Frame(container, bg="#2b1218", padx=12, pady=10)
+        # ── Confirmation Card (only visible for risky actions) ───────────────
+        self._confirm_frame = tk.Frame(container, bg="#26111a", padx=14, pady=12)
         self._confirm_title_var = tk.StringVar(value="")
         self._confirm_detail_var = tk.StringVar(value="")
-        tk.Label(self._confirm_frame, textvariable=self._confirm_title_var, bg="#2b1218", fg="#fca5a5", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
-        tk.Label(self._confirm_frame, textvariable=self._confirm_detail_var, bg="#2b1218", fg=fg, font=("Segoe UI", 8), wraplength=320, justify="left", anchor="w").pack(fill="x", pady=(2, 8))
-        btn_row = tk.Frame(self._confirm_frame, bg="#2b1218")
-        btn_row.pack(fill="x")
-        tk.Button(
-            btn_row,
-            text="Approve (Yes)",
-            bg="#059669",
-            fg="#ffffff",
-            activebackground="#10b981",
-            bd=0,
-            padx=12,
-            pady=4,
-            cursor="hand2",
-            font=("Segoe UI", 8, "bold"),
-            command=lambda: self._safe_call(self.on_confirm_choice, True),
+        tk.Label(
+            self._confirm_frame,
+            textvariable=self._confirm_title_var,
+            bg="#26111a",
+            fg="#fda4af",
+            font=("Segoe UI", 10, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            self._confirm_frame,
+            textvariable=self._confirm_detail_var,
+            bg="#26111a",
+            fg=self._fg,
+            font=("Consolas", 9),
+            wraplength=400,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", pady=(4, 10))
+        c_row = tk.Frame(self._confirm_frame, bg="#26111a")
+        c_row.pack(fill="x")
+        self._make_action_btn(
+            c_row, "✓  Approve (Yes)", "#059669", "#10b981", "#ffffff", lambda: self._safe_call(self.on_confirm_choice, True)
         ).pack(side="left", padx=(0, 8))
-        tk.Button(
-            btn_row,
-            text="Cancel (No)",
-            bg="#dc2626",
-            fg="#ffffff",
-            activebackground="#ef4444",
-            bd=0,
-            padx=12,
-            pady=4,
-            cursor="hand2",
-            font=("Segoe UI", 8, "bold"),
-            command=lambda: self._safe_call(self.on_confirm_choice, False),
+        self._make_action_btn(
+            c_row, "✕  Cancel (No)", "#dc2626", "#ef4444", "#ffffff", lambda: self._safe_call(self.on_confirm_choice, False)
         ).pack(side="left")
 
-        # Expandable drawer (transcript, reply, action log, typed command fallback)
-        self._drawer = tk.Frame(container, bg=surface, padx=12, pady=10)
-        self._transcript_var = tk.StringVar(value="Heard: —")
-        self._reply_var = tk.StringVar(value="Atlas: Ready.")
-        self._action_var = tk.StringVar(value="Action: —")
+        # ── Expandable Control Center Drawer ─────────────────────────────────
+        self._drawer = tk.Frame(container, bg=self._surface, padx=14, pady=12)
 
-        tk.Label(self._drawer, textvariable=self._transcript_var, bg=surface, fg=fg, font=("Segoe UI", 9), wraplength=320, justify="left", anchor="w").pack(fill="x", pady=(0, 4))
-        tk.Label(self._drawer, textvariable=self._reply_var, bg=surface, fg=accent, font=("Segoe UI", 9), wraplength=320, justify="left", anchor="w").pack(fill="x", pady=(0, 4))
-        tk.Label(self._drawer, textvariable=self._action_var, bg=surface, fg=muted, font=("Consolas", 8), wraplength=320, justify="left", anchor="w").pack(fill="x", pady=(0, 8))
+        # Live mic level meter
+        meter_row = tk.Frame(self._drawer, bg=self._surface)
+        meter_row.pack(fill="x", pady=(0, 10))
+        tk.Label(
+            meter_row, text="MIC LEVEL", bg=self._surface, fg=self._muted, font=("Segoe UI", 7, "bold")
+        ).pack(side="left", padx=(0, 8))
+        self._meter_canvas = tk.Canvas(
+            meter_row, height=8, bg="#0b1220", highlightthickness=0
+        )
+        self._meter_canvas.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self._meter_bar = self._meter_canvas.create_rectangle(0, 0, 0, 8, fill="#10b981", outline="")
+        self._meter_pct_var = tk.StringVar(value="0%")
+        tk.Label(
+            meter_row, textvariable=self._meter_pct_var, bg=self._surface, fg=self._muted, font=("Consolas", 8), width=4, anchor="e"
+        ).pack(side="right")
 
-        input_row = tk.Frame(self._drawer, bg=surface)
-        input_row.pack(fill="x")
-        self._entry = tk.Entry(input_row, bg=bg, fg=fg, insertbackground=fg, relief="flat", font=("Segoe UI", 9))
-        self._entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 6))
-        self._entry.bind("<Return>", self._submit_entry)
-        tk.Button(
-            input_row,
-            text="Run",
-            bg=accent,
-            fg="#0f172a",
+        # Scrollable conversation feed
+        chat_wrap = tk.Frame(self._drawer, bg=self._bg, padx=1, pady=1)
+        chat_wrap.pack(fill="both", expand=True, pady=(0, 10))
+
+        scroll = tk.Scrollbar(chat_wrap, bg=self._surface, troughcolor=self._bg, bd=0, width=8)
+        scroll.pack(side="right", fill="y")
+
+        self._chat = tk.Text(
+            chat_wrap,
+            height=9,
+            width=48,
+            bg=self._bg,
+            fg=self._fg,
+            font=("Segoe UI", 9),
+            wrap="word",
             bd=0,
             padx=10,
-            pady=3,
-            cursor="hand2",
-            font=("Segoe UI", 8, "bold"),
-            command=self._submit_entry,
-        ).pack(side="left")
+            pady=8,
+            state="disabled",
+            yscrollcommand=scroll.set,
+            cursor="arrow",
+        )
+        self._chat.pack(side="left", fill="both", expand=True)
+        scroll.config(command=self._chat.yview)
 
-        # Position top-center of primary display
+        self._chat.tag_config("user_hdr", foreground="#10b981", font=("Segoe UI", 8, "bold"))
+        self._chat.tag_config("user_msg", foreground="#e2e8f0", font=("Segoe UI", 9), spacing3=6)
+        self._chat.tag_config("ai_hdr", foreground="#38bdf8", font=("Segoe UI", 8, "bold"))
+        self._chat.tag_config("ai_msg", foreground="#f8fafc", font=("Segoe UI", 9), spacing3=6)
+        self._chat.tag_config("action", foreground="#94a3b8", font=("Consolas", 8), spacing3=4)
+        self._chat.tag_config("time", foreground="#475569", font=("Segoe UI", 7))
+
+        # Quick action chips (2 rows x 4)
+        tk.Label(
+            self._drawer, text="QUICK CONTROLS", bg=self._surface, fg=self._muted, font=("Segoe UI", 7, "bold"), anchor="w"
+        ).pack(fill="x", pady=(0, 4))
+
+        chips1 = tk.Frame(self._drawer, bg=self._surface)
+        chips1.pack(fill="x", pady=(0, 4))
+        for label, cmd in (
+            ("🌐 Chrome", "open chrome"),
+            ("💻 VS Code", "open vs code"),
+            ("📝 Notepad", "open notepad"),
+            ("📸 Capture", "take a screenshot"),
+        ):
+            self._make_chip(chips1, label, lambda c=cmd: self._run_quick(c)).pack(
+                side="left", fill="x", expand=True, padx=2
+            )
+
+        chips2 = tk.Frame(self._drawer, bg=self._surface)
+        chips2.pack(fill="x", pady=(0, 10))
+        self._make_chip(chips2, "🔇 Mute", lambda: self._run_quick("mute")).pack(
+            side="left", fill="x", expand=True, padx=2
+        )
+        self._make_chip(chips2, "🔋 Battery", lambda: self._run_quick("battery status")).pack(
+            side="left", fill="x", expand=True, padx=2
+        )
+        self._dictate_btn = self._make_chip(
+            chips2, "✍ Dictate", lambda: self._safe_call(self.on_toggle_dictation)
+        )
+        self._dictate_btn.pack(side="left", fill="x", expand=True, padx=2)
+        self._make_chip(chips2, "🔊 Test Voice", lambda: self._safe_call(self.on_test_voice)).pack(
+            side="left", fill="x", expand=True, padx=2
+        )
+
+        # Command input bar
+        in_wrap = tk.Frame(self._drawer, bg=self._card, padx=8, pady=5)
+        in_wrap.pack(fill="x", pady=(0, 8))
+
+        self._entry = tk.Entry(
+            in_wrap,
+            bg=self._card,
+            fg=self._muted,
+            insertbackground=self._fg,
+            relief="flat",
+            font=("Segoe UI", 9),
+        )
+        self._entry.pack(side="left", fill="x", expand=True, ipady=3, padx=(0, 6))
+        self._entry.insert(0, "Type a command (e.g. open chrome)...")
+        self._entry.bind("<FocusIn>", self._clear_placeholder)
+        self._entry.bind("<FocusOut>", self._restore_placeholder)
+        self._entry.bind("<Return>", self._submit_entry)
+
+        self._make_action_btn(
+            in_wrap, "Send", self._accent, "#7dd3fc", "#0b1220", self._submit_entry
+        ).pack(side="right")
+
+        # Footer utilities
+        footer = tk.Frame(self._drawer, bg=self._surface)
+        footer.pack(fill="x")
+        self._make_link_btn(footer, "Clear Chat", self.clear_chat).pack(side="left", padx=(0, 12))
+        self._make_link_btn(footer, "Reset AI", lambda: self._safe_call(self.on_reset_context)).pack(side="left", padx=(0, 12))
+        self._make_link_btn(footer, "Lock PC", lambda: self._run_quick("lock laptop")).pack(side="left")
+        self._make_link_btn(footer, "Quit", lambda: self._safe_call(self.on_quit), fg="#f87171").pack(side="right")
+
+        # Position centered near top of screen
         root.update_idletasks()
         sw = root.winfo_screenwidth()
-        w = max(root.winfo_reqwidth(), 290)
+        w = max(root.winfo_reqwidth(), 430)
         x = max(20, (sw - w) // 2)
-        root.geometry(f"+{x}+18")
+        root.geometry(f"+{x}+20")
 
-        root.after(80, self._poll_queue)
-        root.after(450, self._pulse_tick)
+        # Seed welcome line in feed
+        self._append_chat("assistant", f"{self._assistant_name} ready. Say \"Hey {self._assistant_name}\" or press Ctrl+Alt+Space.")
+
+        root.after(60, self._poll_queue)
+        root.after(65, self._animate_tick)
         root.mainloop()
 
+    # ── Widget builders ──────────────────────────────────────────────────────
+    def _make_pill_btn(
+        self,
+        parent: tk.Widget,
+        text: str,
+        _tooltip: str,
+        command: Callable,
+        hover_bg: str = "#1e293b",
+    ) -> tk.Button:
+        btn = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=self._bg,
+            fg=self._muted,
+            activebackground=hover_bg,
+            activeforeground=self._fg,
+            bd=0,
+            padx=7,
+            pady=3,
+            cursor="hand2",
+            font=("Segoe UI", 10),
+        )
+        btn.pack(side="left", padx=1)
+        btn.bind("<Enter>", lambda _e: btn.config(bg=hover_bg, fg=self._fg))
+        btn.bind("<Leave>", lambda _e: btn.config(bg=self._bg, fg=self._muted))
+        return btn
+
+    def _make_chip(self, parent: tk.Widget, text: str, command: Callable) -> tk.Button:
+        btn = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=self._card,
+            fg=self._fg,
+            activebackground="#243656",
+            activeforeground=self._fg,
+            bd=0,
+            padx=6,
+            pady=6,
+            cursor="hand2",
+            font=("Segoe UI", 8, "bold"),
+        )
+        btn.bind("<Enter>", lambda _e: btn.config(bg="#243656"))
+        btn.bind("<Leave>", lambda _e: btn.config(bg=self._card if not (btn is self._dictate_btn and self._dictating) else "#581c87"))
+        return btn
+
+    def _make_action_btn(
+        self,
+        parent: tk.Widget,
+        text: str,
+        bg: str,
+        hover_bg: str,
+        fg: str,
+        command: Callable,
+    ) -> tk.Button:
+        btn = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=bg,
+            fg=fg,
+            activebackground=hover_bg,
+            activeforeground=fg,
+            bd=0,
+            padx=12,
+            pady=4,
+            cursor="hand2",
+            font=("Segoe UI", 8, "bold"),
+        )
+        btn.bind("<Enter>", lambda _e: btn.config(bg=hover_bg))
+        btn.bind("<Leave>", lambda _e: btn.config(bg=bg))
+        return btn
+
+    def _make_link_btn(
+        self, parent: tk.Widget, text: str, command: Callable, fg: Optional[str] = None
+    ) -> tk.Button:
+        color = fg or self._muted
+        btn = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=self._surface,
+            fg=color,
+            activebackground=self._surface,
+            activeforeground=self._fg,
+            bd=0,
+            cursor="hand2",
+            font=("Segoe UI", 8),
+        )
+        return btn
+
+    # ── Queue & Animation ────────────────────────────────────────────────────
     def _poll_queue(self) -> None:
         if self.root is None:
             return
@@ -243,16 +502,44 @@ class AtlasHUD:
                     _, state, label = msg
                     self._current_state = state
                     color = STATE_COLORS.get(state, STATE_COLORS["idle"])
-                    if self._dot_canvas and self._dot_id is not None:
-                        self._dot_canvas.itemconfig(self._dot_id, fill=color)
+                    if self._outer:
+                        self._outer.config(bg=color if state != "idle" else self._border_idle)
                     if self._status_var:
-                        self._status_var.set(label or STATE_LABELS.get(state, state.title()))
-                elif kind == "transcript" and self._transcript_var:
-                    self._transcript_var.set(f"Heard: {msg[1]}")
-                elif kind == "reply" and self._reply_var:
-                    self._reply_var.set(f"Atlas: {msg[1]}")
-                elif kind == "action" and self._action_var:
-                    self._action_var.set(f"Action: {msg[1]}")
+                        default_lbl = (
+                            f'Say "Hey {self._assistant_name}"'
+                            if state == "idle"
+                            else STATE_LABELS.get(state, state.title())
+                        )
+                        text_lbl = label or default_lbl
+                        if len(text_lbl) > 36:
+                            text_lbl = text_lbl[:33] + "..."
+                        self._status_var.set(text_lbl)
+                elif kind == "name":
+                    self._assistant_name = msg[1]
+                    if self._name_var:
+                        self._name_var.set(self._assistant_name.upper())
+                    if self.root:
+                        self.root.title(f"{self._assistant_name} Voice")
+                elif kind == "chat":
+                    self._append_chat(msg[1], msg[2])
+                elif kind == "level":
+                    self._mic_level = msg[1]
+                    self._draw_meter()
+                elif kind == "tts":
+                    self._tts_enabled = msg[1]
+                    if self._tts_btn:
+                        self._tts_btn.config(text="🔊" if self._tts_enabled else "🔇")
+                elif kind == "paused":
+                    self._paused = msg[1]
+                    if self._pause_btn:
+                        self._pause_btn.config(text="▶" if self._paused else "⏸")
+                elif kind == "dictating":
+                    self._dictating = msg[1]
+                    if self._dictate_btn:
+                        self._dictate_btn.config(
+                            bg="#581c87" if self._dictating else self._card,
+                            text="⏹ Dictating" if self._dictating else "✍ Dictate",
+                        )
                 elif kind == "confirm_show" and self._confirm_frame:
                     if self._confirm_title_var:
                         self._confirm_title_var.set(msg[1])
@@ -266,42 +553,115 @@ class AtlasHUD:
                     self.root.lift()
                 elif kind == "confirm_hide" and self._confirm_frame:
                     self._confirm_frame.pack_forget()
-                elif kind == "paused" and self._pause_btn:
-                    self._pause_btn.config(text="Resume" if msg[1] else "Pause")
+                elif kind == "clear_chat" and self._chat:
+                    self._chat.config(state="normal")
+                    self._chat.delete("1.0", "end")
+                    self._chat.config(state="disabled")
                 elif kind == "quit":
                     self.root.destroy()
                     return
         except queue.Empty:
             pass
-        self.root.after(80, self._poll_queue)
+        self.root.after(60, self._poll_queue)
 
-    def _pulse_tick(self) -> None:
-        if self.root is None:
+    def _animate_tick(self) -> None:
+        if self.root is None or not self._wave_canvas:
             return
-        if self._current_state in {"listening", "thinking", "dictating", "confirm"} and self._dot_canvas and self._dot_id is not None:
-            self._pulse_on = not self._pulse_on
-            pad = 2 if self._pulse_on else 4
-            self._dot_canvas.coords(self._dot_id, pad, pad, 16 - pad, 16 - pad)
-        elif self._dot_canvas and self._dot_id is not None:
-            self._dot_canvas.coords(self._dot_id, 3, 3, 13, 13)
-        self.root.after(420, self._pulse_tick)
+        self._anim_phase += 0.35
+        color = STATE_COLORS.get(self._current_state, STATE_COLORS["idle"])
 
+        for i, bar_id in enumerate(self._wave_bars):
+            if self._current_state == "listening":
+                base = 4 + self._mic_level * 14
+                wave = abs(math.sin(self._anim_phase * 1.4 + i * 0.9)) * (4 + self._mic_level * 6)
+                h = max(4, min(20, base * 0.6 + wave))
+            elif self._current_state == "speaking":
+                h = 5 + abs(math.sin(self._anim_phase * 2.1 + i * 1.1)) * 14
+            elif self._current_state == "thinking":
+                h = 4 + abs(math.sin(self._anim_phase * 1.2 + i * 0.7)) * 9
+            elif self._current_state == "dictating":
+                h = 5 + abs(math.sin(self._anim_phase * 1.7 + i * 0.8)) * 12
+            elif self._current_state == "confirm":
+                h = 16 if int(self._anim_phase) % 2 == 0 else 7
+            elif self._current_state == "paused":
+                h = 4
+            else:
+                # Calm breathing wave
+                h = 4 + abs(math.sin(self._anim_phase * 0.45 + i * 0.6)) * 5
+
+            x0 = 2 + i * 6
+            y0 = 12 - h / 2
+            y1 = 12 + h / 2
+            self._wave_canvas.coords(bar_id, x0, y0, x0 + 3, y1)
+            self._wave_canvas.itemconfig(bar_id, fill=color)
+
+        self.root.after(65, self._animate_tick)
+
+    def _draw_meter(self) -> None:
+        if not self._meter_canvas or self._meter_bar is None:
+            return
+        w = max(self._meter_canvas.winfo_width(), 180)
+        fill_w = int(w * self._mic_level)
+        color = "#10b981" if self._mic_level < 0.7 else ("#f59e0b" if self._mic_level < 0.9 else "#ef4444")
+        self._meter_canvas.coords(self._meter_bar, 0, 0, fill_w, 8)
+        self._meter_canvas.itemconfig(self._meter_bar, fill=color)
+        if self._meter_pct_var:
+            self._meter_pct_var.set(f"{int(self._mic_level * 100)}%")
+
+    def _append_chat(self, role: str, text: str) -> None:
+        if not self._chat:
+            return
+        stamp = datetime.datetime.now().strftime("%H:%M")
+        self._chat.config(state="normal")
+        if role == "user":
+            self._chat.insert("end", "You  ", "user_hdr")
+            self._chat.insert("end", f"{stamp}\n", "time")
+            self._chat.insert("end", f"{text}\n", "user_msg")
+        elif role == "assistant":
+            self._chat.insert("end", f"{self._assistant_name}  ", "ai_hdr")
+            self._chat.insert("end", f"{stamp}\n", "time")
+            self._chat.insert("end", f"{text}\n", "ai_msg")
+        else:
+            self._chat.insert("end", f"⚡ {text}\n", "action")
+        self._chat.see("end")
+        self._chat.config(state="disabled")
+
+    # ── UI interactions ──────────────────────────────────────────────────────
     def _toggle_drawer(self) -> None:
         if not self._drawer:
             return
         if self._expanded:
             self._drawer.pack_forget()
+            if self._expand_btn:
+                self._expand_btn.config(text="▾")
         else:
-            self._drawer.pack(fill="x")
+            self._drawer.pack(fill="both", expand=True)
+            if self._expand_btn:
+                self._expand_btn.config(text="▴")
         self._expanded = not self._expanded
 
+    def _clear_placeholder(self, _event=None) -> None:
+        if self._entry and self._placeholder_active:
+            self._entry.delete(0, "end")
+            self._entry.config(fg=self._fg)
+            self._placeholder_active = False
+
+    def _restore_placeholder(self, _event=None) -> None:
+        if self._entry and not self._entry.get().strip():
+            self._entry.insert(0, "Type a command (e.g. open chrome)...")
+            self._entry.config(fg=self._muted)
+            self._placeholder_active = True
+
     def _submit_entry(self, _event=None) -> None:
-        if not self._entry:
+        if not self._entry or self._placeholder_active:
             return
         text = self._entry.get().strip()
         if not text:
             return
         self._entry.delete(0, "end")
+        self._run_quick(text)
+
+    def _run_quick(self, text: str) -> None:
         if self.on_text_command:
             threading.Thread(target=self.on_text_command, args=(text,), daemon=True).start()
 
@@ -311,9 +671,7 @@ class AtlasHUD:
 
     def _on_drag(self, event) -> None:
         if self.root:
-            x = event.x_root - self._drag_offset[0]
-            y = event.y_root - self._drag_offset[1]
-            self.root.geometry(f"+{x}+{y}")
+            self.root.geometry(f"+{event.x_root - self._drag_offset[0]}+{event.y_root - self._drag_offset[1]}")
 
     @staticmethod
     def _safe_call(fn, *args) -> None:

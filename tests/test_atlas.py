@@ -221,6 +221,25 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.gemini_model, "gemini-helium")
         self.assertIn("hey atlas", cfg.wake_words)
         self.assertIn("chrome", cfg.app_aliases)
+        self.assertIn("hey argon", cfg.wake_words)
+
+
+class TestSpokenFeedback(unittest.TestCase):
+    def test_friendly_action_phrases(self) -> None:
+        from atlas.app import _friendly_action_phrase
+
+        self.assertEqual(_friendly_action_phrase("open_app(app_name='chrome')"), "Opening chrome.")
+        self.assertEqual(_friendly_action_phrase("close_app(app_name='notepad')"), "Closing notepad.")
+        self.assertEqual(_friendly_action_phrase("web_search(query='weather')"), "Searching for weather.")
+        self.assertEqual(_friendly_action_phrase("look_at_screen()"), "Looking at your screen.")
+        self.assertEqual(_friendly_action_phrase("take_screenshot()"), "Taking a screenshot.")
+
+    def test_expand_wake_words_includes_argon_variants(self) -> None:
+        from atlas.speech import expand_wake_words
+
+        expanded = expand_wake_words(["hey argon", "argon"])
+        self.assertIn("hey argon", expanded)
+        self.assertIn("hey are gone", expanded)
 
 
 if __name__ == "__main__":

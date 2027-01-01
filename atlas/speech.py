@@ -71,11 +71,20 @@ def expand_wake_words(wake_words: list[str]) -> list[str]:
 class SpeechEngine:
     """Thread-safe local speech-to-text, wake-word detection, and TTS playback."""
 
-    def __init__(self, config: AtlasConfig) -> None:
+    def __init__(
+        self,
+        config: AtlasConfig,
+        on_level: Optional[callable] = None,
+        on_speaking_change: Optional[callable] = None,
+    ) -> None:
         self.config = config
         self._sample_rate = config.sample_rate
         self._block_ms = 100
         self._block_samples = int(self._sample_rate * self._block_ms / 1000)
+        self._on_level = on_level
+        self._on_speaking_change = on_speaking_change
+        self._last_level_emit = 0.0
+        self._tts_enabled = bool(config.tts_enabled)
 
         self._audio_q: queue.Queue[bytes] = queue.Queue()
         self._stream = None
@@ -99,13 +108,18 @@ class SpeechEngine:
         except ImportError:
             logger.warning("SpeechRecognition not installed; cloud STT fallback disabled.")
 
-        # Dedicated TTS worker thread (pyttsx3 / Windows SAPI5 must stay on one thread)
+        # Dedicated TTS worker thread (Windows SAPI.SpVoice must stay on a CoInitialized thread)
         self._tts_q: queue.Queue[Optional[str]] = queue.Queue()
         self._tts_speaking = threading.Event()
-        self._tts_thread: Optional[threading.Thread] = None
-        if config.tts_enabled:
-            self._tts_thread = threading.Thread(target=self._tts_worker, daemon=True)
-            self._tts_thread.start()
+        self._tts_thread: Optional[threading.Thread] = threading.Thread(target=self._tts_worker, daemon=True)
+        self._tts_thread.start()
+
+    def set_tts_enabled(self, enabled: bool) -> None:
+        self._tts_enabled = bool(enabled)
+
+    @property
+    def tts_enabled(self) -> bool:
+        return self._tts_enabled
 
     def _build_vosk_wake_recognizer(self):
         from vosk import KaldiRecognizer  # type: ignore
@@ -163,8 +177,21 @@ class SpeechEngine:
             if status:
                 logger.debug("Audio status: %s", status)
             if self._muted_for_tts.is_set():
+                if self._on_level:
+                    now = time.monotonic()
+                    if now - self._last_level_emit >= 0.08:
+                        self._last_level_emit = now
+                        self._on_level(0.0)
                 return
-            self._audio_q.put(bytes(indata))
+            raw = bytes(indata)
+            self._audio_q.put(raw)
+            if self._on_level:
+                now = time.monotonic()
+                if now - self._last_level_emit >= 0.08:
+                    self._last_level_emit = now
+                    rms = self._chunk_rms(raw)
+                    # Normalize ~0.0..0.06 RMS into crisp 0.0..1.0 meter range
+                    self._on_level(min(1.0, rms / 0.06))
 
         try:
             dev_info = sd.query_devices(kind="input")
@@ -387,50 +414,124 @@ class SpeechEngine:
             return ""
 
     # ── TTS ──────────────────────────────────────────────────────────────────
-    def speak(self, text: str, block: bool = False) -> None:
-        """Speak text aloud via Windows SAPI5 (pyttsx3) while pausing the mic to prevent echo."""
+    def speak(self, text: str, block: bool = False, force: bool = False) -> None:
+        """Speak text aloud reliably on Windows (SAPI.SpVoice) while pausing the mic to prevent echo."""
         clean = (text or "").strip()
-        if not clean or not self.config.tts_enabled:
+        if not clean or (not self._tts_enabled and not force):
             return
         # Strip markdown bullets/backticks for natural speech
         clean = re.sub(r"[*_`#]+", "", clean)
+        clean = re.sub(r"\s+", " ", clean).strip()
         if len(clean) > 450:
             clean = clean[:450] + "..."
         self._tts_q.put(clean)
         if block:
-            time.sleep(0.1)
-            while self._tts_speaking.is_set() or not self._tts_q.empty():
+            deadline = time.monotonic() + max(4.0, len(clean) * 0.12)
+            time.sleep(0.08)
+            while (self._tts_speaking.is_set() or not self._tts_q.empty()) and time.monotonic() < deadline:
                 time.sleep(0.05)
 
+    def _speak_windows_sapi(self, text: str) -> bool:
+        """Use native Windows SAPI.SpVoice COM API directly (never hangs after first utterance)."""
+        import pythoncom  # type: ignore
+        import win32com.client  # type: ignore
+
+        speaker = win32com.client.Dispatch("SAPI.SpVoice")
+        # Map WPM (~120..260) into SAPI Rate (-3..+3)
+        rate = max(-10, min(10, round((self.config.tts_rate - 170) / 25)))
+        speaker.Rate = int(rate)
+        speaker.Volume = max(0, min(100, int(self.config.tts_volume * 100)))
+        speaker.Speak(text, 0)
+        return True
+
+    def _speak_powershell(self, text: str) -> bool:
+        """Fallback Windows TTS via System.Speech.Synthesis in PowerShell."""
+        import subprocess
+
+        escaped = text.replace("'", "''")
+        ps = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            f"$s.Volume = {max(0, min(100, int(self.config.tts_volume * 100)))}; "
+            f"$s.Speak('{escaped}')"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            capture_output=True,
+            timeout=25,
+        )
+        return proc.returncode == 0
+
     def _tts_worker(self) -> None:
-        engine = None
-        try:
-            import pyttsx3  # type: ignore
+        import platform
 
-            engine = pyttsx3.init()
-            engine.setProperty("rate", self.config.tts_rate)
-            engine.setProperty("volume", self.config.tts_volume)
-        except Exception as exc:
-            logger.warning("TTS unavailable (%s). Continuing in silent/HUD mode.", exc)
-            return
-
-        while True:
-            text = self._tts_q.get()
-            if text is None:
-                break
+        is_win = platform.system() == "Windows"
+        co_inited = False
+        if is_win:
             try:
+                import pythoncom  # type: ignore
+
+                pythoncom.CoInitialize()
+                co_inited = True
+            except Exception as exc:
+                logger.debug("CoInitialize unavailable: %s", exc)
+
+        pyttsx3_engine = None
+        if not is_win:
+            try:
+                import pyttsx3  # type: ignore
+
+                pyttsx3_engine = pyttsx3.init()
+                pyttsx3_engine.setProperty("rate", self.config.tts_rate)
+                pyttsx3_engine.setProperty("volume", self.config.tts_volume)
+            except Exception as exc:
+                logger.warning("TTS unavailable (%s). Continuing in HUD mode.", exc)
+
+        try:
+            while True:
+                text = self._tts_q.get()
+                if text is None:
+                    break
+                logger.info("Speaking: %s", text)
                 self._tts_speaking.set()
                 self._muted_for_tts.set()
-                engine.say(text)
-                engine.runAndWait()
-            except Exception as exc:
-                logger.debug("TTS speak error: %s", exc)
-            finally:
-                # Brief cooldown so trailing speaker echo isn't re-captured
-                time.sleep(0.28)
-                self.drain_queue()
-                self._muted_for_tts.clear()
-                self._tts_speaking.clear()
+                if self._on_speaking_change:
+                    self._on_speaking_change(True, text)
+                spoke = False
+                try:
+                    if is_win:
+                        try:
+                            spoke = self._speak_windows_sapi(text)
+                        except Exception as exc:
+                            logger.warning("SAPI.SpVoice failed (%s); trying PowerShell TTS fallback.", exc)
+                            try:
+                                spoke = self._speak_powershell(text)
+                            except Exception as ps_exc:
+                                logger.warning("PowerShell TTS fallback failed: %s", ps_exc)
+                    if not spoke and pyttsx3_engine is not None:
+                        pyttsx3_engine.say(text)
+                        pyttsx3_engine.runAndWait()
+                        spoke = True
+                    if not spoke:
+                        logger.warning("TTS could not speak utterance: %s", text)
+                except Exception as exc:
+                    logger.warning("TTS speak error: %s", exc)
+                finally:
+                    # Brief cooldown so trailing speaker echo isn't re-captured
+                    time.sleep(0.26)
+                    self.drain_queue()
+                    self._muted_for_tts.clear()
+                    self._tts_speaking.clear()
+                    if self._on_speaking_change:
+                        self._on_speaking_change(False, text)
+        finally:
+            if co_inited:
+                try:
+                    import pythoncom  # type: ignore
+
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
 
     def play_chime(self, kind: str = "wake") -> None:
         """Play a tiny non-intrusive Windows beep when waking or completing."""
