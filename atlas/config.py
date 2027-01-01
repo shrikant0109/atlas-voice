@@ -75,7 +75,7 @@ class AtlasConfig:
     tts_rate: int = 190
     tts_volume: float = 1.0
     sample_rate: int = 16000
-    energy_threshold: float = 0.015  # auto-calibrated at startup
+    energy_threshold: float = 0.006  # auto-calibrated at startup
     silence_seconds: float = 1.15
     max_command_seconds: float = 14.0
     follow_up_seconds: float = 8.0
@@ -150,7 +150,7 @@ def load_config(config_path: Path | None = None) -> AtlasConfig:
         tts_rate=int(os.getenv("ATLAS_TTS_RATE", str(file_data.get("tts_rate", 190)))),
         tts_volume=float(os.getenv("ATLAS_TTS_VOLUME", str(file_data.get("tts_volume", 1.0)))),
         sample_rate=int(file_data.get("sample_rate", 16000)),
-        energy_threshold=float(file_data.get("energy_threshold", 0.015)),
+        energy_threshold=float(file_data.get("energy_threshold", 0.006)),
         silence_seconds=float(file_data.get("silence_seconds", 1.15)),
         max_command_seconds=float(file_data.get("max_command_seconds", 14.0)),
         follow_up_seconds=float(file_data.get("follow_up_seconds", 8.0)),

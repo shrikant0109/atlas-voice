@@ -34,6 +34,26 @@ def match_wake_word(text: str, wake_words: list[str]) -> Tuple[bool, str]:
     return False, ""
 
 
+def expand_wake_words(wake_words: list[str]) -> list[str]:
+    """Expand default 'atlas' wake words with common Vosk small-model phonetic variants."""
+    expanded = [w.strip().lower() for w in wake_words if w.strip()]
+    atlas_variants = [
+        "hey at last",
+        "hay atlas",
+        "a atlas",
+        "hey at less",
+        "hey alice",
+        "hi atlas",
+        "okay atlas",
+        "ok atlas",
+    ]
+    if any("atlas" in w for w in expanded):
+        for v in atlas_variants:
+            if v not in expanded:
+                expanded.append(v)
+    return expanded
+
+
 class SpeechEngine:
     """Thread-safe local speech-to-text, wake-word detection, and TTS playback."""
 
@@ -107,6 +127,12 @@ class SpeechEngine:
                 return
             self._audio_q.put(bytes(indata))
 
+        try:
+            dev_info = sd.query_devices(kind="input")
+            logger.info("Using microphone: %s", dev_info.get("name", "default"))
+        except Exception:
+            pass
+
         self._stream = sd.RawInputStream(
             samplerate=self._sample_rate,
             blocksize=self._block_samples,
@@ -148,7 +174,7 @@ class SpeechEngine:
                 continue
         if energies:
             ambient = float(statistics.median(energies))
-            self._noise_floor = max(self.config.energy_threshold, ambient * 2.8, 0.008)
+            self._noise_floor = max(self.config.energy_threshold, ambient * 2.8, 0.005)
             logger.info("Calibrated mic ambient=%.4f threshold=%.4f", ambient, self._noise_floor)
 
     @staticmethod
@@ -171,6 +197,7 @@ class SpeechEngine:
         return self._listen_wake_fallback(stop_event)
 
     def _listen_wake_vosk(self, stop_event: threading.Event) -> Optional[str]:
+        wake_list = expand_wake_words(self.config.wake_words)
         self._vosk_rec.Reset()
         while not stop_event.is_set():
             if self._tts_speaking.is_set():
@@ -183,15 +210,19 @@ class SpeechEngine:
 
             if self._vosk_rec.AcceptWaveform(chunk):
                 res = json.loads(self._vosk_rec.Result() or "{}")
-                text = res.get("text", "")
-                matched, trailing = match_wake_word(text, self.config.wake_words)
+                text = (res.get("text") or "").strip()
+                if text:
+                    logger.info("Wake-listener heard: %s", text)
+                matched, trailing = match_wake_word(text, wake_list)
                 if matched:
+                    logger.info("Wake word matched in: %s", text)
                     self._vosk_rec.Reset()
                     return trailing
             else:
-                partial = json.loads(self._vosk_rec.PartialResult() or "{}").get("partial", "")
-                matched, _ = match_wake_word(partial, self.config.wake_words)
+                partial = (json.loads(self._vosk_rec.PartialResult() or "{}").get("partial") or "").strip()
+                matched, _ = match_wake_word(partial, wake_list)
                 if matched:
+                    logger.info("Wake word matched (partial): %s", partial)
                     # Wait briefly for any trailing command spoken right after "Hey Atlas..."
                     time.sleep(0.35)
                     extra_pcm = self.record_utterance(
@@ -205,6 +236,7 @@ class SpeechEngine:
 
     def _listen_wake_fallback(self, stop_event: threading.Event) -> Optional[str]:
         """Energy-gated fallback wake word detector when Vosk model isn't downloaded yet."""
+        wake_list = expand_wake_words(self.config.wake_words)
         while not stop_event.is_set():
             if self._tts_speaking.is_set():
                 time.sleep(0.05)
@@ -215,9 +247,10 @@ class SpeechEngine:
             text = self.transcribe(pcm)
             if not text:
                 continue
-            logger.debug("Wake-check heard: %s", text)
-            matched, trailing = match_wake_word(text, self.config.wake_words)
+            logger.info("Wake-listener heard: %s", text)
+            matched, trailing = match_wake_word(text, wake_list)
             if matched:
+                logger.info("Wake word matched in: %s", text)
                 return trailing
         return None
 
