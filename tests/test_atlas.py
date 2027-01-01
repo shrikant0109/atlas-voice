@@ -306,6 +306,7 @@ class TestUIServer(unittest.TestCase):
         from atlas.ui_server import ArgonUIServer
 
         received = []
+        focus_events = []
         srv = ArgonUIServer(
             get_meta=lambda: {
                 "assistant_name": "Argon",
@@ -329,6 +330,7 @@ class TestUIServer(unittest.TestCase):
             on_rename=lambda name: {"ok": True, "name": name},
             on_update_settings=lambda body: {"ok": True, "updated": list(body.keys())},
             on_quit=lambda: received.append("quit"),
+            on_ui_focus=lambda f: focus_events.append(f),
             port=0,
         )
         url = srv.start()
@@ -337,6 +339,7 @@ class TestUIServer(unittest.TestCase):
             self.assertIn("ARGON", html)
             self.assertIn("orbCanvas", html)
             self.assertIn("waveCanvas", html)
+            self.assertIn("btn-float-popup", html)
 
             srv.set_transcript("open chrome")
             srv.set_reply("Opening chrome.")
@@ -353,6 +356,25 @@ class TestUIServer(unittest.TestCase):
             )
             resp = json.loads(urllib.request.urlopen(req).read().decode("utf-8"))
             self.assertTrue(resp["ok"])
+
+            req_focus = urllib.request.Request(
+                url + "/api/ui_focus",
+                data=json.dumps({"focused": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            resp_focus = json.loads(urllib.request.urlopen(req_focus).read().decode("utf-8"))
+            self.assertTrue(resp_focus["ok"])
+            self.assertFalse(resp_focus["focused"])
+
+            req_pop = urllib.request.Request(
+                url + "/api/popout",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            resp_pop = json.loads(urllib.request.urlopen(req_pop).read().decode("utf-8"))
+            self.assertTrue(resp_pop["ok"])
         finally:
             srv.stop()
 

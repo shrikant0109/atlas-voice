@@ -42,6 +42,8 @@ class AtlasHUD:
         activate_key: str = "F9",
         opacity: float = 0.96,
         tts_enabled: bool = True,
+        start_hidden: bool = False,
+        on_open_full: Optional[Callable[[], None]] = None,
         on_toggle_pause: Optional[Callable[[], None]] = None,
         on_toggle_tts: Optional[Callable[[], None]] = None,
         on_toggle_dictation: Optional[Callable[[], None]] = None,
@@ -56,6 +58,8 @@ class AtlasHUD:
         self._activate_key = activate_key
         self.opacity = max(0.55, min(opacity, 1.0))
         self._tts_enabled = tts_enabled
+        self._start_hidden = start_hidden
+        self.on_open_full = on_open_full
 
         self.on_toggle_pause = on_toggle_pause
         self.on_toggle_tts = on_toggle_tts
@@ -76,14 +80,14 @@ class AtlasHUD:
         self._paused = False
         self._dictating = False
 
-        # Palette
-        self._bg = "#0b1220"
-        self._surface = "#111b2e"
-        self._card = "#162238"
-        self._border_idle = "#23324d"
-        self._fg = "#f1f5f9"
-        self._muted = "#94a3b8"
-        self._accent = "#38bdf8"
+        # Palette — matched to the JARVIS holographic Command Center
+        self._bg = "#030d1e"
+        self._surface = "#061630"
+        self._card = "#0b2246"
+        self._border_idle = "#00b8d9"
+        self._fg = "#e6f7ff"
+        self._muted = "#7aa6c9"
+        self._accent = "#00e5ff"
 
         # Tk widgets
         self.root: Optional[tk.Tk] = None
@@ -144,6 +148,12 @@ class AtlasHUD:
 
     def clear_chat(self) -> None:
         self._ui_q.put(("clear_chat",))
+
+    def show(self) -> None:
+        self._ui_q.put(("show",))
+
+    def hide(self) -> None:
+        self._ui_q.put(("hide",))
 
     def stop(self) -> None:
         self._ui_q.put(("quit",))
@@ -245,8 +255,12 @@ class AtlasHUD:
         self._pause_btn = self._make_pill_btn(
             bar, "⏸", "Pause / resume mic", lambda: self._safe_call(self.on_toggle_pause)
         )
+        if self.on_open_full is not None:
+            self._make_pill_btn(
+                bar, "⤢", "Open full Command Center", lambda: self._safe_call(self.on_open_full)
+            )
         self._expand_btn = self._make_pill_btn(bar, "▾", "Open control panel", self._toggle_drawer)
-        self._make_pill_btn(bar, "✕", "Close", lambda: self._safe_call(self.on_quit), hover_bg="#7f1d1d")
+        self._make_pill_btn(bar, "✕", "Hide popup" if self.on_open_full else "Close", self.hide if self.on_open_full else (lambda: self._safe_call(self.on_quit)), hover_bg="#7f1d1d")
 
         # ── Confirmation Card (only visible for risky actions) ───────────────
         self._confirm_frame = tk.Frame(container, bg="#26111a", padx=14, pady=12)
@@ -406,6 +420,9 @@ class AtlasHUD:
             "assistant",
             f'{self._assistant_name} ready. Press {self._activate_key} (or click 🎙 {self._activate_key}) or say "Hey {self._assistant_name}".',
         )
+
+        if self._start_hidden:
+            root.withdraw()
 
         root.after(60, self._poll_queue)
         root.after(65, self._animate_tick)
@@ -570,6 +587,12 @@ class AtlasHUD:
                     self._chat.config(state="normal")
                     self._chat.delete("1.0", "end")
                     self._chat.config(state="disabled")
+                elif kind == "show":
+                    self.root.deiconify()
+                    self.root.attributes("-topmost", True)
+                    self.root.lift()
+                elif kind == "hide":
+                    self.root.withdraw()
                 elif kind == "quit":
                     self.root.destroy()
                     return

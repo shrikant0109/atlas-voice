@@ -1079,6 +1079,21 @@ document.getElementById("tgl-tts").onclick = () => post("/api/toggle", { target:
 document.getElementById("tgl-mic").onclick = () => post("/api/toggle", { target: "pause" });
 document.getElementById("tgl-dict").onclick = () => post("/api/toggle", { target: "dictation" });
 document.getElementById("btn-test-voice").onclick = () => post("/api/test_voice");
+document.getElementById("btn-float-popup").onclick = () => post("/api/popout");
+
+// Auto-toggle floating AI pop-up whenever user switches tabs/apps or minimizes Command Center
+let blurTimer = null;
+const reportFocus = (focused) => {
+  if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+  if (focused) {
+    post("/api/ui_focus", { focused: true });
+  } else {
+    blurTimer = setTimeout(() => post("/api/ui_focus", { focused: false }), 160);
+  }
+};
+window.addEventListener("focus", () => reportFocus(true));
+window.addEventListener("blur", () => reportFocus(false));
+document.addEventListener("visibilitychange", () => reportFocus(!document.hidden));
 document.getElementById("btn-settings-voice").onclick = () => post("/api/test_voice");
 document.getElementById("btn-reset-ai").onclick = () => post("/api/reset_context");
 document.getElementById("btn-clear-chat").onclick = () => post("/api/clear_chat");

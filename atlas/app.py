@@ -65,6 +65,24 @@ def _friendly_action_phrase(desc: str) -> str:
     return ""
 
 
+class _MultiHUD:
+    """Broadcasts every HUD update to both the JARVIS Command Center and the floating AI pop-up."""
+
+    def __init__(self, targets: list[object]) -> None:
+        self._targets = [t for t in targets if t is not None]
+
+    def __getattr__(self, name: str):
+        def _fanout(*args, **kwargs):
+            for t in self._targets:
+                fn = getattr(t, name, None)
+                if callable(fn):
+                    try:
+                        fn(*args, **kwargs)
+                    except Exception:
+                        pass
+        return _fanout
+
+
 class AtlasApp:
     """Coordinates wake-word listening, hotkey trigger, fast router, Gemini brain, TTS, and HUD."""
 
@@ -87,8 +105,9 @@ class AtlasApp:
         self._confirm_event = threading.Event()
         self._confirm_result: Optional[bool] = None
 
-        # Wire UI: full holographic JARVIS Command Center (default) or compact Tk pill
+        # Wire UI: full holographic JARVIS Command Center + auto floating always-on-top AI pop-up
         self.ui_server: Optional[ArgonUIServer] = None
+        self.mini_pill: Optional[AtlasHUD] = None
         self.hud: Optional[object] = None
         if config.show_hud and config.ui_mode == "jarvis":
             self.ui_server = ArgonUIServer(
@@ -102,10 +121,28 @@ class AtlasApp:
                 on_rename=self.rename_assistant,
                 on_update_settings=self._update_settings,
                 on_quit=self.shutdown,
+                on_ui_focus=self._on_ui_focus,
             )
-            self.hud = self.ui_server
+            self.mini_pill = AtlasHUD(
+                assistant_name=config.assistant_name,
+                activate_key=config.push_to_talk_hotkey.upper(),
+                opacity=config.hud_opacity,
+                tts_enabled=config.tts_enabled,
+                start_hidden=True,
+                on_open_full=self.open_command_center,
+                on_toggle_pause=self.toggle_pause,
+                on_toggle_tts=self.toggle_tts,
+                on_toggle_dictation=self.toggle_dictation,
+                on_test_voice=self.test_voice,
+                on_trigger_listen=self.trigger_listen,
+                on_text_command=self.enqueue_text_command,
+                on_reset_context=self.reset_context,
+                on_quit=self.shutdown,
+                on_confirm_choice=self.resolve_confirmation,
+            )
+            self.hud = _MultiHUD([self.ui_server, self.mini_pill])
         elif config.show_hud:
-            self.hud = AtlasHUD(
+            self.mini_pill = AtlasHUD(
                 assistant_name=config.assistant_name,
                 activate_key=config.push_to_talk_hotkey.upper(),
                 opacity=config.hud_opacity,
@@ -120,6 +157,7 @@ class AtlasApp:
                 on_quit=self.shutdown,
                 on_confirm_choice=self.resolve_confirmation,
             )
+            self.hud = self.mini_pill
 
         # Wire subsystems
         self.safety = SafetyGuard(config, confirm_cb=self._confirm_action)
@@ -720,6 +758,25 @@ class AtlasApp:
             self._respond("Settings saved.")
         return {"ok": True, "updated": list(updates.keys())}
 
+    def _on_ui_focus(self, focused: bool) -> None:
+        """Auto-hide the floating AI pop-up when Command Center is active; pop it up when user switches tabs/apps."""
+        if self.mini_pill is None:
+            return
+        if focused:
+            self.mini_pill.hide()
+        else:
+            self.mini_pill.show()
+
+    def open_command_center(self) -> None:
+        """Bring the full JARVIS Command Center window back to front and hide the mini pop-up."""
+        if self.mini_pill is not None:
+            self.mini_pill.hide()
+        res = self.apps.control_window("focus", self.config.assistant_name)
+        if not res.get("ok"):
+            res = self.apps.control_window("focus", "ai command center")
+        if not res.get("ok") and self.ui_server is not None:
+            self.ui_server.open_window()
+
     # ── Lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
         self._register_hotkey()
@@ -730,13 +787,24 @@ class AtlasApp:
             url = self.ui_server.start()
             self.ui_server.open_window()
             print(f"{self.config.assistant_name} Command Center running at {url} (Ctrl+C to quit)")
-            try:
-                while not self.stop_event.is_set():
-                    time.sleep(0.4)
-            except KeyboardInterrupt:
-                self.shutdown()
-        elif self.hud is not None:
-            self.hud.run()  # type: ignore[attr-defined]
+            if self.mini_pill is not None:
+                try:
+                    self.mini_pill.run()
+                except Exception as exc:
+                    self.logger.warning("Floating pop-up unavailable (%s); continuing with web UI only.", exc)
+                    try:
+                        while not self.stop_event.is_set():
+                            time.sleep(0.4)
+                    except KeyboardInterrupt:
+                        self.shutdown()
+            else:
+                try:
+                    while not self.stop_event.is_set():
+                        time.sleep(0.4)
+                except KeyboardInterrupt:
+                    self.shutdown()
+        elif self.mini_pill is not None:
+            self.mini_pill.run()
         else:
             print(
                 f"{self.config.assistant_name} Voice running (headless). "
@@ -757,8 +825,8 @@ class AtlasApp:
         self.speech.close()
         if self.ui_server is not None:
             self.ui_server.stop()
-        elif self.hud is not None:
-            self.hud.stop()  # type: ignore[attr-defined]
+        if self.mini_pill is not None:
+            self.mini_pill.stop()
 
 
 def main() -> None:

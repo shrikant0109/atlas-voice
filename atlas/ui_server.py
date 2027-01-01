@@ -131,6 +131,7 @@ class ArgonUIServer:
         on_rename: Callable[[str], Dict[str, Any]],
         on_update_settings: Callable[[Dict[str, Any]], Dict[str, Any]],
         on_quit: Callable[[], None],
+        on_ui_focus: Optional[Callable[[bool], None]] = None,
         port: int = 0,
     ) -> None:
         self._get_meta = get_meta
@@ -143,6 +144,7 @@ class ArgonUIServer:
         self._on_rename = on_rename
         self._on_update_settings = on_update_settings
         self._on_quit = on_quit
+        self._on_ui_focus = on_ui_focus
 
         self._lock = threading.Lock()
         self._state = "idle"
@@ -326,6 +328,17 @@ class ArgonUIServer:
                 if path == "/api/settings":
                     res = parent._on_update_settings(body)
                     self._send_json(res, 200 if res.get("ok") else 400)
+                    return
+                if path == "/api/ui_focus":
+                    focused = bool(body.get("focused"))
+                    if parent._on_ui_focus is not None:
+                        threading.Thread(target=parent._on_ui_focus, args=(focused,), daemon=True).start()
+                    self._send_json({"ok": True, "focused": focused})
+                    return
+                if path == "/api/popout":
+                    if parent._on_ui_focus is not None:
+                        threading.Thread(target=parent._on_ui_focus, args=(False,), daemon=True).start()
+                    self._send_json({"ok": True})
                     return
                 if path == "/api/quit":
                     self._send_json({"ok": True})
