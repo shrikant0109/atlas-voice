@@ -409,6 +409,18 @@ def build_tool_declarations() -> List[Dict[str, Any]]:
                 "required": ["command"],
             },
         },
+        {
+            "type": "function",
+            "name": "set_assistant_name",
+            "description": "Permanently rename the voice assistant and update its wake word immediately (saved to config.json).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "new_name": {"type": "string", "description": "New short assistant name, e.g. Argon, Jarvis, Friday, Nova."},
+                },
+                "required": ["new_name"],
+            },
+        },
     ]
 
 
@@ -423,6 +435,7 @@ class AtlasBrain:
         system: SystemActions,
         files_shell: FileAndShellActions,
         on_action: Optional[Callable[[str], None]] = None,
+        on_rename: Optional[Callable[[str], Dict[str, Any]]] = None,
     ) -> None:
         self.config = config
         self.apps = apps
@@ -430,6 +443,7 @@ class AtlasBrain:
         self.system = system
         self.files_shell = files_shell
         self.on_action = on_action
+        self.on_rename = on_rename
         self.tools = build_tool_declarations()
         self._client = None
         self._previous_interaction_id: Optional[str] = None
@@ -471,7 +485,16 @@ class AtlasBrain:
             "copy_path": self.files_shell.copy_path,
             "delete_path": self.files_shell.delete_path,
             "run_shell_command": self.files_shell.run_shell_command,
+            "set_assistant_name": self._set_assistant_name,
         }
+
+    def _set_assistant_name(self, new_name: str) -> Dict[str, Any]:
+        cleaned = (new_name or "").strip()
+        if not cleaned:
+            return {"ok": False, "error": "Empty name."}
+        if self.on_rename is not None:
+            return self.on_rename(cleaned)
+        return {"ok": False, "error": "Rename callback not configured."}
 
     @property
     def is_available(self) -> bool:
@@ -481,8 +504,38 @@ class AtlasBrain:
         if self._client is None:
             from google import genai  # type: ignore
 
-            self._client = genai.Client(api_key=self.config.gemini_api_key)
+            self._client = genai.Client(
+                api_key=self.config.gemini_api_key,
+                http_options={"timeout": 20_000},
+            )
         return self._client
+
+    def _create_with_fallback(self, client, kwargs: Dict[str, Any]):
+        """Try primary Gemini model, quickly falling back on transient 503/429/timeout errors."""
+        candidates = [self.config.gemini_model]
+        for m in self.config.fallback_models:
+            if m and m not in candidates:
+                candidates.append(m)
+
+        last_exc: Optional[Exception] = None
+        for idx, model_name in enumerate(candidates):
+            call_kwargs = dict(kwargs)
+            call_kwargs["model"] = model_name
+            # previous_interaction_id may belong to another model if falling back; drop it on fallback retry.
+            if idx > 0 and "previous_interaction_id" in call_kwargs:
+                call_kwargs.pop("previous_interaction_id", None)
+            try:
+                return client.interactions.create(**call_kwargs)
+            except Exception as exc:
+                msg = str(exc).lower()
+                is_transient = any(
+                    tok in msg for tok in ("503", "unavailable", "overloaded", "429", "rate", "timeout", "timed out")
+                )
+                last_exc = exc
+                if not is_transient or idx == len(candidates) - 1:
+                    raise
+                logger.warning("Model %s unavailable (%s); trying fallback %s...", model_name, exc, candidates[idx + 1])
+        raise last_exc  # type: ignore[misc]
 
     def reset_context(self) -> None:
         self._previous_interaction_id = None
@@ -509,6 +562,10 @@ class AtlasBrain:
         turn_input: Any = user_text
         prev_id = self._previous_interaction_id
         interaction = None
+        sys_prompt = (
+            f"Your current name is {self.config.assistant_name}. "
+            + SYSTEM_INSTRUCTION
+        )
 
         try:
             for _ in range(self.config.max_agent_turns):
@@ -516,13 +573,13 @@ class AtlasBrain:
                     "model": self.config.gemini_model,
                     "input": turn_input,
                     "tools": self.tools,
-                    "system_instruction": SYSTEM_INSTRUCTION,
+                    "system_instruction": sys_prompt,
                     "generation_config": {"max_output_tokens": 600},
                 }
                 if prev_id:
                     kwargs["previous_interaction_id"] = prev_id
 
-                interaction = client.interactions.create(**kwargs)
+                interaction = self._create_with_fallback(client, kwargs)
                 prev_id = interaction.id
 
                 function_results: List[Dict[str, Any]] = []

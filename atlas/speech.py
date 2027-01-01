@@ -35,7 +35,7 @@ def match_wake_word(text: str, wake_words: list[str]) -> Tuple[bool, str]:
 
 
 def expand_wake_words(wake_words: list[str]) -> list[str]:
-    """Expand default 'atlas' wake words with common Vosk small-model phonetic variants."""
+    """Expand wake words with common Vosk small-model phonetic variants."""
     expanded = [w.strip().lower() for w in wake_words if w.strip()]
     atlas_variants = [
         "hey at last",
@@ -47,8 +47,22 @@ def expand_wake_words(wake_words: list[str]) -> list[str]:
         "okay atlas",
         "ok atlas",
     ]
+    argon_variants = [
+        "hey are gone",
+        "hay argon",
+        "hi argon",
+        "okay argon",
+        "ok argon",
+        "hey oregon",
+        "hey argan",
+        "hey our gun",
+    ]
     if any("atlas" in w for w in expanded):
         for v in atlas_variants:
+            if v not in expanded:
+                expanded.append(v)
+    if any("argon" in w for w in expanded):
+        for v in argon_variants:
             if v not in expanded:
                 expanded.append(v)
     return expanded
@@ -93,22 +107,47 @@ class SpeechEngine:
             self._tts_thread = threading.Thread(target=self._tts_worker, daemon=True)
             self._tts_thread.start()
 
+    def _build_vosk_wake_recognizer(self):
+        from vosk import KaldiRecognizer  # type: ignore
+
+        grammar_phrases = expand_wake_words(self.config.wake_words)
+        # Adding [unk] keeps Vosk strictly focused on wake phrases instead of random dictionary words.
+        grammar = json.dumps(grammar_phrases + ["[unk]"])
+        try:
+            return KaldiRecognizer(self._vosk_model, self._sample_rate, grammar)
+        except Exception as exc:
+            logger.debug("Grammar mode unavailable (%s), using open Vosk recognizer.", exc)
+            return KaldiRecognizer(self._vosk_model, self._sample_rate)
+
     def _init_vosk(self) -> None:
         if self.config.stt_engine == "google":
             return
         if not self.config.vosk_model_path:
             return
         try:
-            from vosk import KaldiRecognizer, Model, SetLogLevel  # type: ignore
+            from vosk import Model, SetLogLevel  # type: ignore
 
             SetLogLevel(-1)
             self._vosk_model = Model(self.config.vosk_model_path)
-            self._vosk_rec = KaldiRecognizer(self._vosk_model, self._sample_rate)
-            logger.info("Loaded offline Vosk model from %s", self.config.vosk_model_path)
+            self._vosk_rec = self._build_vosk_wake_recognizer()
+            logger.info(
+                "Loaded offline Vosk model from %s (grammar wake words=%s)",
+                self.config.vosk_model_path,
+                self.config.wake_words,
+            )
         except Exception as exc:
             logger.warning("Could not load Vosk model (%s). Using energy-gated SpeechRecognition.", exc)
             self._vosk_model = None
             self._vosk_rec = None
+
+    def reload_wake_words(self) -> None:
+        """Rebuild the Vosk wake-word grammar recognizer after renaming the assistant."""
+        if self._vosk_model is not None:
+            try:
+                self._vosk_rec = self._build_vosk_wake_recognizer()
+                logger.info("Reloaded Vosk wake-word grammar: %s", self.config.wake_words)
+            except Exception as exc:
+                logger.warning("Could not reload Vosk wake grammar: %s", exc)
 
     @property
     def has_offline_wake_word(self) -> bool:
@@ -211,7 +250,7 @@ class SpeechEngine:
             if self._vosk_rec.AcceptWaveform(chunk):
                 res = json.loads(self._vosk_rec.Result() or "{}")
                 text = (res.get("text") or "").strip()
-                if text:
+                if text and text != "[unk]":
                     logger.info("Wake-listener heard: %s", text)
                 matched, trailing = match_wake_word(text, wake_list)
                 if matched:

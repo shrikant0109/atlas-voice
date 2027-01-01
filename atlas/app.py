@@ -17,7 +17,7 @@ from .actions.files_shell import FileAndShellActions
 from .actions.input_ctrl import InputActions
 from .actions.system_ctrl import SystemActions
 from .brain import AtlasBrain
-from .config import AtlasConfig, load_config
+from .config import AtlasConfig, load_config, save_config_updates
 from .fast_commands import FastCommandRouter
 from .hud import AtlasHUD
 from .safety import SafetyGuard
@@ -84,10 +84,33 @@ class AtlasApp:
             system=self.system,
             files_shell=self.files_shell,
             on_action=self._on_action,
+            on_rename=self.rename_assistant,
         )
+
+    def rename_assistant(self, new_name: str) -> dict:
+        """Persist a new assistant name & wake word and reload the Vosk grammar immediately."""
+        clean = re.sub(r"[^a-zA-Z0-9 ]+", "", new_name or "").strip()
+        if not clean:
+            return {"ok": False, "error": "Please provide a simple name using letters or numbers."}
+        display_name = clean.title()
+        low = clean.lower()
+        new_wake_words = [f"hey {low}", low]
+        self.config.assistant_name = display_name
+        self.config.wake_words = new_wake_words
+        save_config_updates({"assistant_name": display_name, "wake_words": new_wake_words})
+        self.speech.reload_wake_words()
+        self._set_state("idle", f'Say "Hey {display_name}"')
+        return {
+            "ok": True,
+            "name": display_name,
+            "wake_words": new_wake_words,
+            "message": f"Renamed to {display_name}. Wake word updated to Hey {display_name} and saved permanently.",
+        }
 
     # ── Callbacks ────────────────────────────────────────────────────────────
     def _set_state(self, state: str, label: str = "") -> None:
+        if state == "idle" and not label:
+            label = f'Say "{self.config.wake_words[0].title()}"'
         if self.hud:
             self.hud.set_state(state, label)
 
@@ -256,15 +279,20 @@ class AtlasApp:
         mode_msg = (
             "offline Vosk wake word" if self.speech.has_offline_wake_word else "energy-gated wake word"
         )
-        self.logger.info("Atlas ready (%s; wake words=%s)", mode_msg, self.config.wake_words)
+        self.logger.info(
+            "%s ready (%s; wake words=%s)",
+            self.config.assistant_name,
+            mode_msg,
+            self.config.wake_words,
+        )
         if self.hud:
             self.hud.set_reply(
                 f"Ready ({mode_msg}). Say '{self.config.wake_words[0]}' or press {self.config.push_to_talk_hotkey}."
             )
-        self.speech.speak(f"Atlas is ready. Say {self.config.wake_words[0]} anytime.")
+        self.speech.speak(f"{self.config.assistant_name} is ready. Say {self.config.wake_words[0]} anytime.")
 
         while not self.stop_event.is_set():
-            if self.paused.is_set() or self._confirm_lock.locked():
+            if self.paused.is_set() or self._confirm_lock.locked() or self._cmd_lock.locked():
                 time.sleep(0.15)
                 continue
 

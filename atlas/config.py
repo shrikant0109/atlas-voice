@@ -64,13 +64,15 @@ DEFAULT_APP_ALIASES: Dict[str, str] = {
 
 @dataclass
 class AtlasConfig:
+    assistant_name: str = "Argon"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-helium"
-    wake_words: List[str] = field(default_factory=lambda: ["hey atlas", "atlas"])
+    fallback_models: List[str] = field(default_factory=lambda: ["gemini-3.5-flash-lite", "gemini-4-hydrogen"])
+    wake_words: List[str] = field(default_factory=lambda: ["hey argon", "argon", "hey atlas", "atlas"])
     push_to_talk_hotkey: str = "ctrl+alt+space"
     stt_engine: str = "auto"  # "auto" | "vosk" | "google"
     vosk_model_path: str = ""
-    language: str = "en-US"
+    language: str = "en-IN"
     tts_enabled: bool = True
     tts_rate: int = 190
     tts_volume: float = 1.0
@@ -129,23 +131,28 @@ def load_config(config_path: Path | None = None) -> AtlasConfig:
         for k, v in file_data["app_aliases"].items():
             aliases[str(k).lower().strip()] = str(v).strip()
 
-    wake_words = file_data.get("wake_words", ["hey atlas", "atlas"])
+    wake_words = file_data.get("wake_words", ["hey argon", "argon", "hey atlas", "atlas"])
     env_wake = os.getenv("ATLAS_WAKE_WORD", "").strip()
     if env_wake:
         wake_words = [w.strip().lower() for w in env_wake.split(",") if w.strip()]
     else:
         wake_words = [str(w).strip().lower() for w in wake_words if str(w).strip()]
 
+    raw_fallbacks = file_data.get("fallback_models", ["gemini-3.5-flash-lite", "gemini-4-hydrogen"])
+    fallback_models = [str(m).strip() for m in raw_fallbacks if str(m).strip()] if isinstance(raw_fallbacks, list) else ["gemini-3.5-flash-lite", "gemini-4-hydrogen"]
+
     return AtlasConfig(
+        assistant_name=str(file_data.get("assistant_name", "Argon")).strip() or "Argon",
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip(),
         gemini_model=os.getenv("ATLAS_MODEL", str(file_data.get("gemini_model", "gemini-helium"))).strip(),
-        wake_words=wake_words or ["hey atlas", "atlas"],
+        fallback_models=fallback_models,
+        wake_words=wake_words or ["hey argon", "argon", "hey atlas", "atlas"],
         push_to_talk_hotkey=os.getenv(
             "ATLAS_HOTKEY", str(file_data.get("push_to_talk_hotkey", "ctrl+alt+space"))
         ).strip(),
         stt_engine=os.getenv("ATLAS_STT_ENGINE", str(file_data.get("stt_engine", "auto"))).strip().lower(),
         vosk_model_path=os.getenv("VOSK_MODEL_PATH", str(file_data.get("vosk_model_path", ""))).strip(),
-        language=os.getenv("ATLAS_LANGUAGE", str(file_data.get("language", "en-US"))).strip(),
+        language=os.getenv("ATLAS_LANGUAGE", str(file_data.get("language", "en-IN"))).strip(),
         tts_enabled=_env_bool("ATLAS_TTS_ENABLED", bool(file_data.get("tts_enabled", True))),
         tts_rate=int(os.getenv("ATLAS_TTS_RATE", str(file_data.get("tts_rate", 190)))),
         tts_volume=float(os.getenv("ATLAS_TTS_VOLUME", str(file_data.get("tts_volume", 1.0)))),
@@ -172,3 +179,16 @@ def load_config(config_path: Path | None = None) -> AtlasConfig:
         hud_opacity=float(file_data.get("hud_opacity", 0.94)),
         log_file=str(file_data.get("log_file", "")).strip(),
     )
+
+
+def save_config_updates(updates: dict, config_path: Path | None = None) -> None:
+    """Persist specific config keys back into config.json."""
+    path = config_path or CONFIG_PATH
+    data: dict = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data.update(updates)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
