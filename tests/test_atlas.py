@@ -242,5 +242,55 @@ class TestSpokenFeedback(unittest.TestCase):
         self.assertIn("hey are gone", expanded)
 
 
+class TestWhatsAppAssistant(unittest.TestCase):
+    def test_fast_router_matches_whatsapp_phrases(self) -> None:
+        cfg = AtlasConfig()
+        apps = MagicMock()
+        apps.config = cfg
+        router = FastCommandRouter(apps, MagicMock(), MagicMock())
+        for phrase in (
+            "read whatsapp",
+            "check my whatsapp",
+            "what is he saying on whatsapp",
+            "reply on whatsapp chat",
+        ):
+            res = router.try_handle(phrase)
+            self.assertTrue(res.handled, phrase)
+            self.assertEqual(res.control, "whatsapp_reply_flow", phrase)
+
+    def test_send_reply_requires_confirmation(self) -> None:
+        from atlas.actions.whatsapp import WhatsAppActions
+
+        cfg = AtlasConfig()
+        safety = SafetyGuard(cfg, confirm_cb=lambda _t, _d: False)
+        apps = MagicMock()
+        inputs = MagicMock()
+        system = MagicMock()
+        wa = WhatsAppActions(cfg, safety, apps, inputs, system)
+
+        res = wa.send_reply("I'll be there soon", recipient="Rahul", input_x=900, input_y=900)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res.get("cancelled"))
+        inputs.type_text.assert_not_called()
+
+    def test_send_reply_sends_after_confirmation(self) -> None:
+        from atlas.actions.whatsapp import WhatsAppActions
+
+        cfg = AtlasConfig()
+        safety = SafetyGuard(cfg, confirm_cb=lambda _t, _d: True)
+        apps = MagicMock()
+        inputs = MagicMock()
+        inputs.get_screen_and_mouse_info.return_value = {"ok": True, "screen_width": 1920, "screen_height": 1080}
+        inputs.mouse_click.return_value = {"ok": True}
+        inputs.type_text.return_value = {"ok": True}
+        system = MagicMock()
+        wa = WhatsAppActions(cfg, safety, apps, inputs, system)
+
+        res = wa.send_reply("Yes, see you at 8", recipient="Rahul", input_x=1100, input_y=960)
+        self.assertTrue(res["ok"])
+        inputs.mouse_click.assert_called_once_with(x=1100, y=960, button="left", clicks=1)
+        inputs.type_text.assert_called_once_with("Yes, see you at 8", press_enter=True, use_clipboard=True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -330,9 +330,9 @@ class AtlasHUD:
         chips1.pack(fill="x", pady=(0, 4))
         for label, cmd in (
             ("🌐 Chrome", "open chrome"),
+            ("💬 WhatsApp", "read whatsapp"),
             ("💻 VS Code", "open vs code"),
             ("📝 Notepad", "open notepad"),
-            ("📸 Capture", "take a screenshot"),
         ):
             self._make_chip(chips1, label, lambda c=cmd: self._run_quick(c)).pack(
                 side="left", fill="x", expand=True, padx=2
@@ -340,6 +340,9 @@ class AtlasHUD:
 
         chips2 = tk.Frame(self._drawer, bg=self._surface)
         chips2.pack(fill="x", pady=(0, 10))
+        self._make_chip(chips2, "📸 Capture", lambda: self._run_quick("take a screenshot")).pack(
+            side="left", fill="x", expand=True, padx=2
+        )
         self._make_chip(chips2, "🔇 Mute", lambda: self._run_quick("mute")).pack(
             side="left", fill="x", expand=True, padx=2
         )
@@ -350,9 +353,6 @@ class AtlasHUD:
             chips2, "✍ Dictate", lambda: self._safe_call(self.on_toggle_dictation)
         )
         self._dictate_btn.pack(side="left", fill="x", expand=True, padx=2)
-        self._make_chip(chips2, "🔊 Test Voice", lambda: self._safe_call(self.on_test_voice)).pack(
-            side="left", fill="x", expand=True, padx=2
-        )
 
         # Command input bar
         in_wrap = tk.Frame(self._drawer, bg=self._card, padx=8, pady=5)
@@ -379,8 +379,9 @@ class AtlasHUD:
         # Footer utilities
         footer = tk.Frame(self._drawer, bg=self._surface)
         footer.pack(fill="x")
-        self._make_link_btn(footer, "Clear Chat", self.clear_chat).pack(side="left", padx=(0, 12))
-        self._make_link_btn(footer, "Reset AI", lambda: self._safe_call(self.on_reset_context)).pack(side="left", padx=(0, 12))
+        self._make_link_btn(footer, "🔊 Test Voice", lambda: self._safe_call(self.on_test_voice), fg=self._accent).pack(side="left", padx=(0, 10))
+        self._make_link_btn(footer, "Clear Chat", self.clear_chat).pack(side="left", padx=(0, 10))
+        self._make_link_btn(footer, "Reset AI", lambda: self._safe_call(self.on_reset_context)).pack(side="left", padx=(0, 10))
         self._make_link_btn(footer, "Lock PC", lambda: self._run_quick("lock laptop")).pack(side="left")
         self._make_link_btn(footer, "Quit", lambda: self._safe_call(self.on_quit), fg="#f87171").pack(side="right")
 
@@ -662,6 +663,7 @@ class AtlasHUD:
         self._run_quick(text)
 
     def _run_quick(self, text: str) -> None:
+        self.set_action(f"Running: {text}")
         if self.on_text_command:
             threading.Thread(target=self.on_text_command, args=(text,), daemon=True).start()
 

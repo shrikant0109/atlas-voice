@@ -29,6 +29,13 @@ class SystemActions:
     def _get_windows_endpoint_volume(self):
         from ctypes import POINTER, cast
 
+        try:
+            import pythoncom  # type: ignore
+
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
+
         from comtypes import CLSCTX_ALL  # type: ignore
         from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore
 

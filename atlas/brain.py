@@ -541,6 +541,64 @@ class AtlasBrain:
         self._previous_interaction_id = None
         self._last_turn_ts = 0.0
 
+    def read_whatsapp_screen(self, shot: Dict[str, str]) -> Dict[str, Any]:
+        """Inspect a WhatsApp Desktop/Web screenshot and return sender, last_message, and input box coords."""
+        if not self.is_available:
+            return {
+                "ok": False,
+                "error": "Add your GEMINI_API_KEY in .env so I can read WhatsApp messages on screen.",
+            }
+        try:
+            client = self._get_client()
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not initialize Gemini SDK: {exc}"}
+
+        orig_w = int(shot.get("orig_width", 1920))
+        orig_h = int(shot.get("orig_height", 1080))
+        prompt = (
+            f"You are looking at a Windows screen ({orig_w}x{orig_h} pixels) showing WhatsApp Desktop or WhatsApp Web.\n"
+            "Identify:\n"
+            "1. sender: The name of the currently open chat contact/group at the top of the right pane.\n"
+            "2. last_message: The exact text of the latest INCOMING message (left-aligned bubble; if none visible, the latest message).\n"
+            "3. input_x and input_y: Approximate pixel coordinates (scaled to "
+            f"{orig_w}x{orig_h}) of the center of the 'Type a message' input box at the bottom.\n"
+            "4. whatsapp_visible: true if a WhatsApp chat pane is actually visible on screen, else false.\n"
+            'Respond ONLY with raw JSON: {"whatsapp_visible": true, "sender": "...", "last_message": "...", "input_x": 1200, "input_y": 980}'
+        )
+        kwargs: Dict[str, Any] = {
+            "model": self.config.gemini_model,
+            "input": [
+                {"type": "text", "text": prompt},
+                {
+                    "type": "image",
+                    "mime_type": shot["mime_type"],
+                    "data": shot["data"],
+                },
+            ],
+            "generation_config": {"max_output_tokens": 300},
+        }
+        try:
+            interaction = self._create_with_fallback(client, kwargs)
+            raw_text = (getattr(interaction, "output_text", None) or "").strip()
+            # Strip optional markdown code fences
+            cleaned = raw_text
+            if cleaned.startswith("```"):
+                cleaned = cleaned.strip("`").strip()
+                if cleaned.lower().startswith("json"):
+                    cleaned = cleaned[4:].strip()
+            data = json.loads(cleaned)
+            return {
+                "ok": True,
+                "whatsapp_visible": bool(data.get("whatsapp_visible", True)),
+                "sender": str(data.get("sender") or "").strip(),
+                "last_message": str(data.get("last_message") or "").strip(),
+                "input_x": data.get("input_x"),
+                "input_y": data.get("input_y"),
+            }
+        except Exception as exc:
+            logger.error("WhatsApp vision read failed: %s", exc)
+            return {"ok": False, "error": f"Could not read WhatsApp screen: {exc}"}
+
     def process(self, user_text: str) -> str:
         """Send a natural-language command to Gemini and execute any requested tools."""
         if not self.is_available:

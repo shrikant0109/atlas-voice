@@ -16,6 +16,7 @@ from .actions.apps import AppActions
 from .actions.files_shell import FileAndShellActions
 from .actions.input_ctrl import InputActions
 from .actions.system_ctrl import SystemActions
+from .actions.whatsapp import WhatsAppActions
 from .brain import AtlasBrain
 from .config import AtlasConfig, load_config, save_config_updates
 from .fast_commands import FastCommandRouter
@@ -109,6 +110,7 @@ class AtlasApp:
         self.inputs = InputActions()
         self.system = SystemActions(config, self.safety)
         self.files_shell = FileAndShellActions(config, self.safety)
+        self.whatsapp = WhatsAppActions(config, self.safety, self.apps, self.inputs, self.system)
         self.fast = FastCommandRouter(self.apps, self.inputs, self.system)
         self.speech = SpeechEngine(
             config,
@@ -330,6 +332,9 @@ class AtlasApp:
                     self.follow_up_until = 0.0
                 elif fast_res.control == "reset_context":
                     self.brain.reset_context()
+                elif fast_res.control == "whatsapp_reply_flow":
+                    self._run_whatsapp_reply_flow()
+                    return
                 elif fast_res.control == "exit":
                     self._respond(fast_res.reply, block=True)
                     self.shutdown()
@@ -346,6 +351,76 @@ class AtlasApp:
             reply = self.brain.process(cleaned)
             self._respond(reply, block=True)
             self.follow_up_until = time.monotonic() + self.config.follow_up_seconds
+
+    def _run_whatsapp_reply_flow(self) -> None:
+        """Read the open WhatsApp chat, ask the user what to reply, confirm, then send."""
+        self._set_state("thinking", "Checking WhatsApp chat...")
+        self._respond("Checking your WhatsApp chat.", block=True)
+
+        shot = self.whatsapp.capture_chat_screenshot()
+        if not shot:
+            self._respond("I couldn't capture your screen to read WhatsApp.", block=True)
+            return
+
+        reading = self.brain.read_whatsapp_screen(shot)
+        if not reading.get("ok"):
+            self._respond(reading.get("error", "I couldn't read WhatsApp right now."), block=True)
+            return
+
+        if not reading.get("whatsapp_visible", True):
+            self._respond(
+                "Please open a WhatsApp chat first, then say check WhatsApp again.",
+                block=True,
+            )
+            return
+
+        sender = reading.get("sender") or "They"
+        last_msg = reading.get("last_message") or ""
+        input_x = reading.get("input_x")
+        input_y = reading.get("input_y")
+
+        if last_msg:
+            prompt_speech = f"{sender} says: {last_msg}. What is your reply?"
+        else:
+            prompt_speech = f"I see your chat with {sender}, but no message text clearly. What would you like to reply?"
+
+        if self.hud:
+            self.hud.set_action(f"WhatsApp • {sender}")
+        self._respond(prompt_speech, block=True)
+
+        # Listen for the user's reply (voice)
+        self._set_state("listening", "Listening for your reply...")
+        self.speech.play_chime("wake")
+        pcm = self.speech.record_utterance(self.stop_event, wait_timeout=10.0, max_seconds=18.0)
+        if not pcm:
+            self._respond("I didn't hear a reply, so I didn't send anything.", block=True)
+            return
+
+        reply_text = self.speech.transcribe(pcm).strip()
+        if not reply_text:
+            self._respond("I couldn't catch your reply, so I didn't send anything.", block=True)
+            return
+
+        if self.hud:
+            self.hud.set_transcript(reply_text)
+
+        low = re.sub(r"[.!?,]+$", "", reply_text.lower()).strip()
+        if low in {"cancel", "stop", "never mind", "nevermind", "skip", "no", "nothing", "don't send"}:
+            self._respond("Okay, cancelled. No message sent.", block=True)
+            return
+
+        # Confirm exact message BEFORE sending (both voice yes/no AND HUD Approve/Cancel buttons!)
+        send_res = self.whatsapp.send_reply(
+            message=reply_text,
+            recipient=sender,
+            input_x=input_x,
+            input_y=input_y,
+        )
+        if send_res.get("ok"):
+            self._respond(f"Reply sent to {sender}.", block=True)
+        else:
+            self._respond(send_res.get("error", "Reply cancelled."), block=True)
+        self.follow_up_until = time.monotonic() + self.config.follow_up_seconds
 
     def _respond(self, reply: str, block: bool = False) -> None:
         self.logger.info("%s: %s", self.config.assistant_name, reply)
@@ -368,12 +443,36 @@ class AtlasApp:
 
     # ── Background loops ─────────────────────────────────────────────────────
     def _text_loop(self) -> None:
-        while not self.stop_event.is_set():
-            try:
-                cmd = self._text_q.get(timeout=0.3)
-            except queue.Empty:
-                continue
-            self.handle_command(cmd)
+        co_inited = False
+        try:
+            import pythoncom  # type: ignore
+
+            pythoncom.CoInitialize()
+            co_inited = True
+        except Exception:
+            pass
+
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    cmd = self._text_q.get(timeout=0.3)
+                except queue.Empty:
+                    continue
+                try:
+                    self.handle_command(cmd)
+                except Exception as exc:
+                    self.logger.error("Quick/text command '%s' failed: %s", cmd, exc, exc_info=True)
+                    if self.hud:
+                        self.hud.set_action(f"Error: {exc}")
+                    self._respond(f"Sorry, that command failed: {exc}")
+        finally:
+            if co_inited:
+                try:
+                    import pythoncom  # type: ignore
+
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
 
     def _voice_loop(self) -> None:
         try:

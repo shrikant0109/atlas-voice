@@ -44,8 +44,15 @@ class FastCommandRouter:
             return FastResult(True, "Okay, standing by.", control="sleep_mode")
         if text in {"new conversation", "reset context", "forget that"}:
             return FastResult(True, "Conversation context cleared.", control="reset_context")
-        if text in {"exit atlas", "quit atlas", "shut down atlas", "close atlas"}:
-            return FastResult(True, "Shutting down Atlas. Goodbye!", control="exit")
+        if text in {"exit atlas", "quit atlas", "shut down atlas", "close atlas", "exit argon", "quit argon"}:
+            return FastResult(True, "Shutting down. Goodbye!", control="exit")
+
+        # ── WhatsApp hands-free read & reply flow ────────────────────────────
+        if "whatsapp" in text and any(
+            word in text
+            for word in ("read", "check", "reply", "chat", "message", "saying", "sent", "say")
+        ):
+            return FastResult(True, "", control="whatsapp_reply_flow")
 
         # ── Volume ───────────────────────────────────────────────────────────
         m = re.match(r"^(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$", text)
