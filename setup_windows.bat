@@ -30,7 +30,7 @@ echo Using Python command: %PY_CMD%
 %PY_CMD% --version
 
 if not exist ".venv\Scripts\python.exe" (
-    echo [1/5] Creating virtual environment (.venv)...
+    echo [1/5] Creating virtual environment .venv...
     %PY_CMD% -m venv .venv
     if errorlevel 1 (
         echo [ERROR] Failed to create virtual environment.
@@ -68,23 +68,23 @@ if not exist ".env" (
     echo [4/5] .env already exists.
 )
 
-if "%VOSK_OK%"=="1" (
-    echo [5/5] Optional: Download offline wake-word model (~40 MB)?
-    echo       Recommended for instant, zero-CPU always-listening "Hey Atlas" detection.
-    set /p DOWNLOAD_VOSK="Download offline Vosk model now? (Y/n): "
-    if /i "%DOWNLOAD_VOSK%"=="" set DOWNLOAD_VOSK=Y
-    if /i "%DOWNLOAD_VOSK%"=="Y" (
-        python download_vosk_model.py
-    )
-) else (
-    echo [5/5] Skipping Vosk model download (optional engine unavailable).
-)
+if "%VOSK_OK%"=="1" goto :vosk_prompt
+echo [5/5] Skipping Vosk model download - optional engine unavailable.
+goto :done
 
+:vosk_prompt
+echo [5/5] Optional: Download offline wake-word model, about 40 MB?
+echo       Recommended for instant, zero-CPU always-listening "Hey Atlas" detection.
+set /p DOWNLOAD_VOSK="Download offline Vosk model now? (Y/n): "
+if /i "%DOWNLOAD_VOSK%"=="" set "DOWNLOAD_VOSK=Y"
+if /i "%DOWNLOAD_VOSK%"=="Y" python download_vosk_model.py
+
+:done
 echo.
 echo ============================================
 echo   Setup complete!
 echo   1. Open .env and paste your GEMINI_API_KEY
-echo      (Free key: https://aistudio.google.com/apikey)
+echo      Free key: https://aistudio.google.com/apikey
 echo   2. Double-click run_atlas.bat to launch!
 echo ============================================
 pause
