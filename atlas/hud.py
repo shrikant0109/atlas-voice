@@ -43,6 +43,7 @@ class AtlasHUD:
         opacity: float = 0.96,
         tts_enabled: bool = True,
         start_hidden: bool = False,
+        dock_top: bool = True,
         on_open_full: Optional[Callable[[], None]] = None,
         on_toggle_pause: Optional[Callable[[], None]] = None,
         on_toggle_tts: Optional[Callable[[], None]] = None,
@@ -59,6 +60,7 @@ class AtlasHUD:
         self.opacity = max(0.55, min(opacity, 1.0))
         self._tts_enabled = tts_enabled
         self._start_hidden = start_hidden
+        self._dock_top = dock_top
         self.on_open_full = on_open_full
 
         self.on_toggle_pause = on_toggle_pause
@@ -73,8 +75,10 @@ class AtlasHUD:
 
         self._ui_q: queue.Queue[tuple] = queue.Queue()
         self._expanded = False
+        self._slim_mode = False
         self._drag_offset = (0, 0)
         self._anim_phase = 0.0
+        self._tick_count = 0
         self._current_state = "idle"
         self._mic_level = 0.0
         self._paused = False
@@ -92,6 +96,11 @@ class AtlasHUD:
         # Tk widgets
         self.root: Optional[tk.Tk] = None
         self._outer: Optional[tk.Frame] = None
+        self._bottom_trim: Optional[tk.Frame] = None
+        self._main_bar: Optional[tk.Frame] = None
+        self._slim_bar: Optional[tk.Frame] = None
+        self._slim_dot: Optional[tk.Label] = None
+        self._slim_lbl: Optional[tk.Label] = None
         self._wave_canvas: Optional[tk.Canvas] = None
         self._wave_bars: list[int] = []
         self._name_var: Optional[tk.StringVar] = None
@@ -179,22 +188,48 @@ class AtlasHUD:
         except tk.TclError:
             pass
 
-        # Dynamic accent border frame
-        self._outer = tk.Frame(root, bg=self._border_idle, padx=2, pady=2)
+        # Dynamic accent border frame (flush top edge when docked)
+        self._outer = tk.Frame(root, bg=self._border_idle, padx=2, pady=0)
         self._outer.pack(fill="both", expand=True)
+        self._bottom_trim = tk.Frame(self._outer, bg=self._border_idle, height=2)
+        self._bottom_trim.pack(side="bottom", fill="x")
 
         container = tk.Frame(self._outer, bg=self._bg)
         container.pack(fill="both", expand=True)
 
-        # ── Compact Top Pill Bar ─────────────────────────────────────────────
-        bar = tk.Frame(container, bg=self._bg, padx=14, pady=10)
+        # ── Ultra-slim Top Edge Handle (shown when collapsed with '–') ───────
+        self._slim_bar = tk.Frame(container, bg=self._bg, padx=12, pady=3, cursor="hand2")
+        self._slim_dot = tk.Label(
+            self._slim_bar, text="●", bg=self._bg, fg=STATE_COLORS["idle"], font=("Segoe UI", 9, "bold"), cursor="hand2"
+        )
+        self._slim_dot.pack(side="left", padx=(0, 6))
+        self._slim_lbl = tk.Label(
+            self._slim_bar,
+            text=f"{self._assistant_name.upper()}  •  {self._activate_key}",
+            bg=self._bg,
+            fg=self._fg,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+        )
+        self._slim_lbl.pack(side="left", padx=(0, 8))
+        slim_mic = tk.Label(
+            self._slim_bar, text="🎙", bg=self._bg, fg=self._accent, font=("Segoe UI", 9), cursor="hand2"
+        )
+        slim_mic.pack(side="left")
+        for w in (self._slim_bar, self._slim_dot, self._slim_lbl):
+            w.bind("<Button-1>", lambda _e: self._toggle_slim(False))
+        slim_mic.bind("<Button-1>", lambda _e: self._safe_call(self.on_trigger_listen))
+
+        # ── Compact Top Quick-Access Widget Bar ──────────────────────────────
+        bar = tk.Frame(container, bg=self._bg, padx=12, pady=7)
         bar.pack(fill="x")
+        self._main_bar = bar
 
         # Animated 5-bar waveform button (click to talk)
         self._wave_canvas = tk.Canvas(
-            bar, width=30, height=24, bg=self._bg, highlightthickness=0, cursor="hand2"
+            bar, width=30, height=22, bg=self._bg, highlightthickness=0, cursor="hand2"
         )
-        self._wave_canvas.pack(side="left", padx=(0, 10))
+        self._wave_canvas.pack(side="left", padx=(0, 9))
         self._wave_bars = []
         for i in range(5):
             x0 = 2 + i * 6
@@ -204,9 +239,9 @@ class AtlasHUD:
             self._wave_bars.append(bar_id)
         self._wave_canvas.bind("<Button-1>", lambda _e: self._safe_call(self.on_trigger_listen))
 
-        # Name + live status column (draggable)
+        # Name + live status column (draggable; double-click snaps back to top-center)
         title_col = tk.Frame(bar, bg=self._bg)
-        title_col.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        title_col.pack(side="left", fill="x", expand=True, padx=(0, 10))
 
         self._name_var = tk.StringVar(value=self._assistant_name.upper())
         name_lbl = tk.Label(
@@ -214,7 +249,7 @@ class AtlasHUD:
             textvariable=self._name_var,
             bg=self._bg,
             fg=self._accent,
-            font=("Segoe UI", 8, "bold"),
+            font=("Segoe UI", 7, "bold"),
             anchor="w",
             cursor="fleur",
         )
@@ -226,9 +261,9 @@ class AtlasHUD:
             textvariable=self._status_var,
             bg=self._bg,
             fg=self._fg,
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", 9, "bold"),
             anchor="w",
-            width=26,
+            width=22,
             cursor="fleur",
         )
         self._status_lbl.pack(fill="x")
@@ -236,8 +271,9 @@ class AtlasHUD:
         for w in (bar, title_col, name_lbl, self._status_lbl):
             w.bind("<ButtonPress-1>", self._start_drag)
             w.bind("<B1-Motion>", self._on_drag)
+            w.bind("<Double-Button-1>", lambda _e: self._snap_top_center())
 
-        # Prominent one-click Activate button + crisp utility icons
+        # Prominent one-click Activate button + crisp quick-access buttons
         self._make_action_btn(
             bar,
             f"🎙 {self._activate_key}",
@@ -245,7 +281,13 @@ class AtlasHUD:
             "#38bdf8",
             "#0b1220",
             lambda: self._safe_call(self.on_trigger_listen),
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 4))
+        self._make_pill_btn(
+            bar, "💬", "Check WhatsApp & reply", lambda: self._run_quick("read whatsapp")
+        )
+        self._make_pill_btn(
+            bar, "🌐", "Open Chrome", lambda: self._run_quick("open chrome")
+        )
         self._tts_btn = self._make_pill_btn(
             bar,
             "🔊" if self._tts_enabled else "🔇",
@@ -259,8 +301,15 @@ class AtlasHUD:
             self._make_pill_btn(
                 bar, "⤢", "Open full Command Center", lambda: self._safe_call(self.on_open_full)
             )
-        self._expand_btn = self._make_pill_btn(bar, "▾", "Open control panel", self._toggle_drawer)
-        self._make_pill_btn(bar, "✕", "Hide popup" if self.on_open_full else "Close", self.hide if self.on_open_full else (lambda: self._safe_call(self.on_quit)), hover_bg="#7f1d1d")
+        self._expand_btn = self._make_pill_btn(bar, "▾", "Open quick panel", self._toggle_drawer)
+        self._make_pill_btn(bar, "–", "Collapse to slim top tab", lambda: self._toggle_slim(True))
+        self._make_pill_btn(
+            bar,
+            "✕",
+            "Hide widget" if self.on_open_full else "Close",
+            self.hide if self.on_open_full else (lambda: self._safe_call(self.on_quit)),
+            hover_bg="#7f1d1d",
+        )
 
         # ── Confirmation Card (only visible for risky actions) ───────────────
         self._confirm_frame = tk.Frame(container, bg="#26111a", padx=14, pady=12)
@@ -534,6 +583,12 @@ class AtlasHUD:
                     color = STATE_COLORS.get(state, STATE_COLORS["idle"])
                     if self._outer:
                         self._outer.config(bg=color if state != "idle" else self._border_idle)
+                    if self._bottom_trim:
+                        self._bottom_trim.config(bg=color if state != "idle" else self._border_idle)
+                    if self._slim_dot:
+                        self._slim_dot.config(fg=color)
+                    if state in {"listening", "thinking", "speaking", "confirm"} and self._slim_mode:
+                        self._toggle_slim(False)
                     if self._status_var:
                         default_lbl = (
                             f'Press {self._activate_key} or "Hey {self._assistant_name}"'
@@ -548,6 +603,8 @@ class AtlasHUD:
                     self._assistant_name = msg[1]
                     if self._name_var:
                         self._name_var.set(self._assistant_name.upper())
+                    if self._slim_lbl:
+                        self._slim_lbl.config(text=f"{self._assistant_name.upper()}  •  {self._activate_key}")
                     if self.root:
                         self.root.title(f"{self._assistant_name} Voice")
                 elif kind == "chat":
@@ -571,6 +628,8 @@ class AtlasHUD:
                             text="⏹ Dictating" if self._dictating else "✍ Dictate",
                         )
                 elif kind == "confirm_show" and self._confirm_frame:
+                    if self._slim_mode:
+                        self._toggle_slim(False)
                     if self._confirm_title_var:
                         self._confirm_title_var.set(msg[1])
                     if self._confirm_detail_var:
@@ -580,6 +639,7 @@ class AtlasHUD:
                     else:
                         self._confirm_frame.pack(fill="x")
                     self.root.deiconify()
+                    self.root.attributes("-topmost", True)
                     self.root.lift()
                 elif kind == "confirm_hide" and self._confirm_frame:
                     self._confirm_frame.pack_forget()
@@ -604,6 +664,14 @@ class AtlasHUD:
         if self.root is None or not self._wave_canvas:
             return
         self._anim_phase += 0.35
+        self._tick_count += 1
+        # Keep widget pinned on top across foreground app switches every ~5s
+        if self._tick_count % 75 == 0:
+            try:
+                if self.root.state() == "normal":
+                    self.root.attributes("-topmost", True)
+            except tk.TclError:
+                pass
         color = STATE_COLORS.get(self._current_state, STATE_COLORS["idle"])
 
         for i, bar_id in enumerate(self._wave_bars):
@@ -626,8 +694,8 @@ class AtlasHUD:
                 h = 4 + abs(math.sin(self._anim_phase * 0.45 + i * 0.6)) * 5
 
             x0 = 2 + i * 6
-            y0 = 12 - h / 2
-            y1 = 12 + h / 2
+            y0 = 11 - h / 2
+            y1 = 11 + h / 2
             self._wave_canvas.coords(bar_id, x0, y0, x0 + 3, y1)
             self._wave_canvas.itemconfig(bar_id, fill=color)
 
@@ -663,6 +731,36 @@ class AtlasHUD:
         self._chat.config(state="disabled")
 
     # ── UI interactions ──────────────────────────────────────────────────────
+    def _toggle_slim(self, collapse: bool) -> None:
+        if not self._main_bar or not self._slim_bar or not self.root:
+            return
+        if collapse == self._slim_mode:
+            return
+        self._slim_mode = collapse
+        if collapse:
+            if self._expanded and self._drawer:
+                self._drawer.pack_forget()
+                self._expanded = False
+                if self._expand_btn:
+                    self._expand_btn.config(text="▾")
+            self._main_bar.pack_forget()
+            self._slim_bar.pack(fill="x")
+        else:
+            self._slim_bar.pack_forget()
+            self._main_bar.pack(fill="x")
+        self.root.update_idletasks()
+        self._snap_top_center()
+
+    def _snap_top_center(self) -> None:
+        if not self.root:
+            return
+        self.root.update_idletasks()
+        sw = self.root.winfo_screenwidth()
+        w = max(self.root.winfo_reqwidth(), 150 if self._slim_mode else 460)
+        x = max(10, (sw - w) // 2)
+        y = 0 if self._dock_top else 20
+        self.root.geometry(f"+{x}+{y}")
+
     def _toggle_drawer(self) -> None:
         if not self._drawer:
             return
@@ -708,7 +806,11 @@ class AtlasHUD:
 
     def _on_drag(self, event) -> None:
         if self.root:
-            self.root.geometry(f"+{event.x_root - self._drag_offset[0]}+{event.y_root - self._drag_offset[1]}")
+            nx = event.x_root - self._drag_offset[0]
+            ny = event.y_root - self._drag_offset[1]
+            if self._dock_top and ny < 14:
+                ny = 0
+            self.root.geometry(f"+{nx}+{ny}")
 
     @staticmethod
     def _safe_call(fn, *args) -> None:

@@ -131,7 +131,8 @@ class AtlasApp:
                 activate_key=config.push_to_talk_hotkey.upper(),
                 opacity=config.hud_opacity,
                 tts_enabled=config.tts_enabled,
-                start_hidden=True,
+                start_hidden=not config.top_widget_always_on,
+                dock_top=True,
                 on_open_full=self.open_command_center,
                 on_toggle_pause=self.toggle_pause,
                 on_toggle_tts=self.toggle_tts,
@@ -150,6 +151,7 @@ class AtlasApp:
                 activate_key=config.push_to_talk_hotkey.upper(),
                 opacity=config.hud_opacity,
                 tts_enabled=config.tts_enabled,
+                dock_top=True,
                 on_toggle_pause=self.toggle_pause,
                 on_toggle_tts=self.toggle_tts,
                 on_toggle_dictation=self.toggle_dictation,
@@ -788,8 +790,12 @@ class AtlasApp:
         return res
 
     def _on_ui_focus(self, focused: bool) -> None:
-        """Auto-hide the floating AI pop-up when Command Center is active; pop it up when user switches tabs/apps."""
+        """Show/keep the top-side quick-access Argon widget on top across apps."""
         if self.mini_pill is None:
+            return
+        if self.config.top_widget_always_on:
+            # Always keep the sleek top-edge widget visible for instant quick access
+            self.mini_pill.show()
             return
         if focused:
             self.mini_pill.hide()
@@ -797,8 +803,8 @@ class AtlasApp:
             self.mini_pill.show()
 
     def open_command_center(self) -> None:
-        """Bring the full JARVIS Command Center window back to front and hide the mini pop-up."""
-        if self.mini_pill is not None:
+        """Bring the full JARVIS Command Center window back to front."""
+        if self.mini_pill is not None and not self.config.top_widget_always_on:
             self.mini_pill.hide()
         res = self.apps.control_window("focus", self.config.assistant_name)
         if not res.get("ok"):

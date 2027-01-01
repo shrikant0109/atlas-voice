@@ -91,6 +91,7 @@ class AtlasConfig:
     app_aliases: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_APP_ALIASES))
     show_hud: bool = True
     ui_mode: str = "jarvis"  # "jarvis" (full holographic command center) | "pill" (compact Tk pill)
+    top_widget_always_on: bool = True  # Keep sleek top-edge Argon widget always visible for quick access
     hud_opacity: float = 0.94
     log_file: str = ""
 
@@ -178,6 +179,9 @@ def load_config(config_path: Path | None = None) -> AtlasConfig:
         app_aliases=aliases,
         show_hud=_env_bool("ATLAS_SHOW_HUD", bool(file_data.get("show_hud", True))),
         ui_mode=os.getenv("ATLAS_UI_MODE", str(file_data.get("ui_mode", "jarvis"))).strip().lower() or "jarvis",
+        top_widget_always_on=_env_bool(
+            "ATLAS_TOP_WIDGET", bool(file_data.get("top_widget_always_on", True))
+        ),
         hud_opacity=float(file_data.get("hud_opacity", 0.94)),
         log_file=str(file_data.get("log_file", "")).strip(),
     )
