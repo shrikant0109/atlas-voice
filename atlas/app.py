@@ -23,6 +23,7 @@ from .fast_commands import FastCommandRouter
 from .hud import AtlasHUD
 from .safety import SafetyGuard
 from .speech import SpeechEngine
+from .ui_server import ArgonUIServer
 
 
 def _setup_logging(config: AtlasConfig) -> None:
@@ -86,9 +87,24 @@ class AtlasApp:
         self._confirm_event = threading.Event()
         self._confirm_result: Optional[bool] = None
 
-        # Wire HUD first so SpeechEngine callbacks can stream live mic levels & speaking state
-        self.hud: Optional[AtlasHUD] = None
-        if config.show_hud:
+        # Wire UI: full holographic JARVIS Command Center (default) or compact Tk pill
+        self.ui_server: Optional[ArgonUIServer] = None
+        self.hud: Optional[object] = None
+        if config.show_hud and config.ui_mode == "jarvis":
+            self.ui_server = ArgonUIServer(
+                get_meta=self._get_ui_meta,
+                on_listen=self.trigger_listen,
+                on_command=self.enqueue_text_command,
+                on_confirm=self.resolve_confirmation,
+                on_toggle=self._handle_ui_toggle,
+                on_test_voice=self.test_voice,
+                on_reset_context=self.reset_context,
+                on_rename=self.rename_assistant,
+                on_update_settings=self._update_settings,
+                on_quit=self.shutdown,
+            )
+            self.hud = self.ui_server
+        elif config.show_hud:
             self.hud = AtlasHUD(
                 assistant_name=config.assistant_name,
                 activate_key=config.push_to_talk_hotkey.upper(),
@@ -639,14 +655,88 @@ class AtlasApp:
             except Exception as exc:
                 self.logger.warning("Fallback hotkey unavailable (%s).", exc)
 
+    def _get_ui_meta(self) -> dict:
+        return {
+            "assistant_name": self.config.assistant_name,
+            "hotkey": self.config.push_to_talk_hotkey,
+            "wake_words": list(self.config.wake_words),
+            "gemini_model": self.config.gemini_model,
+            "stt_engine": self.config.stt_engine,
+            "language": self.config.language,
+            "tts_enabled": self.speech.tts_enabled,
+            "paused": self.paused.is_set(),
+            "dictating": self.dictation_mode,
+            "has_api_key": bool(self.config.gemini_api_key),
+            "has_vosk": bool(self.config.vosk_model_path),
+            "confirm_shell": self.config.confirm_shell_commands,
+            "confirm_delete": self.config.confirm_file_deletes,
+            "confirm_power": self.config.confirm_power_actions,
+        }
+
+    def _handle_ui_toggle(self, target: str) -> None:
+        if target == "pause":
+            self.toggle_pause()
+        elif target == "tts":
+            self.toggle_tts()
+        elif target == "dictation":
+            self.toggle_dictation()
+        elif target == "emergency_stop":
+            self.dictation_mode = False
+            self.follow_up_until = 0.0
+            self.paused.set()
+            if self.hud:
+                self.hud.set_dictating(False)
+                self.hud.set_paused(True)
+                self.hud.set_action("EMERGENCY STOP — Mic paused & dictation halted.")
+            self._set_state("paused", "Emergency stop — mic paused")
+            self.speech.speak("Emergency stop. Microphone paused.")
+
+    def _update_settings(self, body: dict) -> dict:
+        updates: dict = {}
+        if "stt_engine" in body:
+            eng = str(body["stt_engine"]).strip().lower()
+            if eng in {"google", "auto", "vosk"}:
+                self.config.stt_engine = eng
+                updates["stt_engine"] = eng
+                self.speech.reload_wake_words()
+        if "push_to_talk_hotkey" in body:
+            hk = str(body["push_to_talk_hotkey"]).strip().lower()
+            if hk:
+                self.config.push_to_talk_hotkey = hk
+                updates["push_to_talk_hotkey"] = hk
+        for key, attr in (
+            ("confirm_shell_commands", "confirm_shell_commands"),
+            ("confirm_file_deletes", "confirm_file_deletes"),
+            ("confirm_power_actions", "confirm_power_actions"),
+        ):
+            if key in body:
+                val = bool(body[key])
+                setattr(self.config, attr, val)
+                updates[key] = val
+        if updates:
+            save_config_updates(updates)
+            if self.hud:
+                self.hud.set_action(f"Saved settings: {', '.join(updates.keys())}")
+            self._respond("Settings saved.")
+        return {"ok": True, "updated": list(updates.keys())}
+
     # ── Lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:
         self._register_hotkey()
         threading.Thread(target=self._text_loop, daemon=True).start()
         threading.Thread(target=self._voice_loop, daemon=True).start()
 
-        if self.hud:
-            self.hud.run()
+        if self.ui_server is not None:
+            url = self.ui_server.start()
+            self.ui_server.open_window()
+            print(f"{self.config.assistant_name} Command Center running at {url} (Ctrl+C to quit)")
+            try:
+                while not self.stop_event.is_set():
+                    time.sleep(0.4)
+            except KeyboardInterrupt:
+                self.shutdown()
+        elif self.hud is not None:
+            self.hud.run()  # type: ignore[attr-defined]
         else:
             print(
                 f"{self.config.assistant_name} Voice running (headless). "
@@ -665,8 +755,10 @@ class AtlasApp:
         self.stop_event.set()
         self._confirm_event.set()
         self.speech.close()
-        if self.hud:
-            self.hud.stop()
+        if self.ui_server is not None:
+            self.ui_server.stop()
+        elif self.hud is not None:
+            self.hud.stop()  # type: ignore[attr-defined]
 
 
 def main() -> None:

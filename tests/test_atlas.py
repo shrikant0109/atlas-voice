@@ -299,5 +299,63 @@ class TestWhatsAppAssistant(unittest.TestCase):
         inputs.type_text.assert_called_once_with("Yes, see you at 8", press_enter=True, use_clipboard=True)
 
 
+class TestUIServer(unittest.TestCase):
+    def test_serves_html_and_state_and_commands(self) -> None:
+        import json
+        import urllib.request
+        from atlas.ui_server import ArgonUIServer
+
+        received = []
+        srv = ArgonUIServer(
+            get_meta=lambda: {
+                "assistant_name": "Argon",
+                "hotkey": "f9",
+                "wake_words": ["hey argon", "argon"],
+                "gemini_model": "gemini-3.5-flash-lite",
+                "stt_engine": "google",
+                "language": "en-IN",
+                "tts_enabled": True,
+                "paused": False,
+                "dictating": False,
+                "has_api_key": True,
+                "has_vosk": True,
+            },
+            on_listen=lambda: received.append("listen"),
+            on_command=lambda txt: received.append(f"cmd:{txt}"),
+            on_confirm=lambda ok: received.append(f"confirm:{ok}"),
+            on_toggle=lambda t: received.append(f"toggle:{t}"),
+            on_test_voice=lambda: received.append("test_voice"),
+            on_reset_context=lambda: received.append("reset"),
+            on_rename=lambda name: {"ok": True, "name": name},
+            on_update_settings=lambda body: {"ok": True, "updated": list(body.keys())},
+            on_quit=lambda: received.append("quit"),
+            port=0,
+        )
+        url = srv.start()
+        try:
+            html = urllib.request.urlopen(url + "/").read().decode("utf-8")
+            self.assertIn("ARGON", html)
+            self.assertIn("orbCanvas", html)
+            self.assertIn("waveCanvas", html)
+
+            srv.set_transcript("open chrome")
+            srv.set_reply("Opening chrome.")
+            state = json.loads(urllib.request.urlopen(url + "/api/state").read().decode("utf-8"))
+            self.assertEqual(state["assistant_name"], "Argon")
+            self.assertEqual(len(state["messages"]), 2)
+            self.assertIn("system", state)
+
+            req = urllib.request.Request(
+                url + "/api/command",
+                data=json.dumps({"text": "open chrome"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            resp = json.loads(urllib.request.urlopen(req).read().decode("utf-8"))
+            self.assertTrue(resp["ok"])
+        finally:
+            srv.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
