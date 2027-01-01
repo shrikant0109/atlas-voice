@@ -506,7 +506,7 @@ class AtlasBrain:
 
             self._client = genai.Client(
                 api_key=self.config.gemini_api_key,
-                http_options={"timeout": 10_000},
+                http_options={"timeout": 18_000},
             )
         return self._client
 

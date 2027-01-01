@@ -370,6 +370,11 @@ class AtlasApp:
                 self.follow_up_until = time.monotonic() + 20.0
                 return
 
+            low_clean = re.sub(r"[.!?,]+$", "", cleaned.lower()).strip()
+            if low_clean in {"the", "a", "an", "uh", "um", "er", "ah", "huh", "hmm", "hm"}:
+                self.logger.info("Ignoring filler transcript: %s", cleaned)
+                return
+
             self._set_state("thinking", "Working on it...")
 
             # 1. Instant local fast-path router
@@ -413,7 +418,15 @@ class AtlasApp:
         self._set_state("thinking", "Checking WhatsApp chat...")
         self._respond("Checking your WhatsApp chat.", block=True)
 
-        shot = self.whatsapp.capture_chat_screenshot()
+        open_res = self.whatsapp.focus_or_open()
+        if not open_res.get("focused"):
+            self._respond(
+                "I opened WhatsApp. Please click into the chat you want, then click WhatsApp or say read WhatsApp again.",
+                block=True,
+            )
+            return
+
+        shot = self.system.capture_screen_base64(max_width=1440)
         if not shot:
             self._respond("I couldn't capture your screen to read WhatsApp.", block=True)
             return
