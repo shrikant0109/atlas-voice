@@ -134,8 +134,6 @@ class SpeechEngine:
             return KaldiRecognizer(self._vosk_model, self._sample_rate)
 
     def _init_vosk(self) -> None:
-        if self.config.stt_engine == "google":
-            return
         if not self.config.vosk_model_path:
             return
         try:
@@ -143,12 +141,19 @@ class SpeechEngine:
 
             SetLogLevel(-1)
             self._vosk_model = Model(self.config.vosk_model_path)
-            self._vosk_rec = self._build_vosk_wake_recognizer()
-            logger.info(
-                "Loaded offline Vosk model from %s (grammar wake words=%s)",
-                self.config.vosk_model_path,
-                self.config.wake_words,
-            )
+            if self.config.stt_engine == "google":
+                self._vosk_rec = None
+                logger.info(
+                    "Wake detection: energy-gated Google Speech (%s) with offline Vosk backup.",
+                    self.config.language,
+                )
+            else:
+                self._vosk_rec = self._build_vosk_wake_recognizer()
+                logger.info(
+                    "Loaded offline Vosk model from %s (grammar wake words=%s)",
+                    self.config.vosk_model_path,
+                    self.config.wake_words,
+                )
         except Exception as exc:
             logger.warning("Could not load Vosk model (%s). Using energy-gated SpeechRecognition.", exc)
             self._vosk_model = None
@@ -156,7 +161,7 @@ class SpeechEngine:
 
     def reload_wake_words(self) -> None:
         """Rebuild the Vosk wake-word grammar recognizer after renaming the assistant."""
-        if self._vosk_model is not None:
+        if self._vosk_model is not None and self.config.stt_engine != "google":
             try:
                 self._vosk_rec = self._build_vosk_wake_recognizer()
                 logger.info("Reloaded Vosk wake-word grammar: %s", self.config.wake_words)

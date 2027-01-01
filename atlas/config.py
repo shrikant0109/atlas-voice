@@ -66,20 +66,20 @@ DEFAULT_APP_ALIASES: Dict[str, str] = {
 class AtlasConfig:
     assistant_name: str = "Argon"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-helium"
-    fallback_models: List[str] = field(default_factory=lambda: ["gemini-3.5-flash-lite", "gemini-4-hydrogen"])
+    gemini_model: str = "gemini-3.5-flash-lite"
+    fallback_models: List[str] = field(default_factory=lambda: ["gemini-helium", "gemini-4-hydrogen"])
     wake_words: List[str] = field(default_factory=lambda: ["hey argon", "argon", "hey atlas", "atlas"])
     push_to_talk_hotkey: str = "f9"
-    stt_engine: str = "auto"  # "auto" | "vosk" | "google"
+    stt_engine: str = "google"  # "google" (best accent/wake accuracy) | "auto" (vosk wake) | "vosk"
     vosk_model_path: str = ""
     language: str = "en-IN"
     tts_enabled: bool = True
-    tts_rate: int = 190
+    tts_rate: int = 195
     tts_volume: float = 1.0
     sample_rate: int = 16000
     energy_threshold: float = 0.006  # auto-calibrated at startup
-    silence_seconds: float = 1.15
-    max_command_seconds: float = 14.0
+    silence_seconds: float = 0.85
+    max_command_seconds: float = 12.0
     follow_up_seconds: float = 8.0
     confirm_shell_commands: bool = True
     confirm_file_deletes: bool = True
@@ -138,28 +138,28 @@ def load_config(config_path: Path | None = None) -> AtlasConfig:
     else:
         wake_words = [str(w).strip().lower() for w in wake_words if str(w).strip()]
 
-    raw_fallbacks = file_data.get("fallback_models", ["gemini-3.5-flash-lite", "gemini-4-hydrogen"])
-    fallback_models = [str(m).strip() for m in raw_fallbacks if str(m).strip()] if isinstance(raw_fallbacks, list) else ["gemini-3.5-flash-lite", "gemini-4-hydrogen"]
+    raw_fallbacks = file_data.get("fallback_models", ["gemini-helium", "gemini-4-hydrogen"])
+    fallback_models = [str(m).strip() for m in raw_fallbacks if str(m).strip()] if isinstance(raw_fallbacks, list) else ["gemini-helium", "gemini-4-hydrogen"]
 
     return AtlasConfig(
         assistant_name=str(file_data.get("assistant_name", "Argon")).strip() or "Argon",
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip(),
-        gemini_model=os.getenv("ATLAS_MODEL", str(file_data.get("gemini_model", "gemini-helium"))).strip(),
+        gemini_model=os.getenv("ATLAS_MODEL", str(file_data.get("gemini_model", "gemini-3.5-flash-lite"))).strip(),
         fallback_models=fallback_models,
         wake_words=wake_words or ["hey argon", "argon", "hey atlas", "atlas"],
         push_to_talk_hotkey=os.getenv(
             "ATLAS_HOTKEY", str(file_data.get("push_to_talk_hotkey", "f9"))
         ).strip(),
-        stt_engine=os.getenv("ATLAS_STT_ENGINE", str(file_data.get("stt_engine", "auto"))).strip().lower(),
+        stt_engine=os.getenv("ATLAS_STT_ENGINE", str(file_data.get("stt_engine", "google"))).strip().lower(),
         vosk_model_path=os.getenv("VOSK_MODEL_PATH", str(file_data.get("vosk_model_path", ""))).strip(),
         language=os.getenv("ATLAS_LANGUAGE", str(file_data.get("language", "en-IN"))).strip(),
         tts_enabled=_env_bool("ATLAS_TTS_ENABLED", bool(file_data.get("tts_enabled", True))),
-        tts_rate=int(os.getenv("ATLAS_TTS_RATE", str(file_data.get("tts_rate", 190)))),
+        tts_rate=int(os.getenv("ATLAS_TTS_RATE", str(file_data.get("tts_rate", 195)))),
         tts_volume=float(os.getenv("ATLAS_TTS_VOLUME", str(file_data.get("tts_volume", 1.0)))),
         sample_rate=int(file_data.get("sample_rate", 16000)),
         energy_threshold=float(file_data.get("energy_threshold", 0.006)),
-        silence_seconds=float(file_data.get("silence_seconds", 1.15)),
-        max_command_seconds=float(file_data.get("max_command_seconds", 14.0)),
+        silence_seconds=float(file_data.get("silence_seconds", 0.85)),
+        max_command_seconds=float(file_data.get("max_command_seconds", 12.0)),
         follow_up_seconds=float(file_data.get("follow_up_seconds", 8.0)),
         confirm_shell_commands=_env_bool(
             "ATLAS_CONFIRM_SHELL", bool(file_data.get("confirm_shell_commands", True))

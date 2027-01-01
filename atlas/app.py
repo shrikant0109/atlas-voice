@@ -542,20 +542,102 @@ class AtlasApp:
                 self.manual_listen_event.set()
 
     def _register_hotkey(self) -> None:
-        try:
-            import keyboard  # type: ignore
+        """Register BOTH single-key F9 and Ctrl+Alt+Space globally using native Win32 RegisterHotKey (no admin needed)."""
+        import platform
 
-            primary = (self.config.push_to_talk_hotkey or "f9").strip().lower()
-            keyboard.add_hotkey(primary, self.trigger_listen)
-            self.logger.info("Registered global activate key: %s", primary.upper())
+        primary = (self.config.push_to_talk_hotkey or "f9").strip().lower()
+        registered_native: set[str] = set()
+
+        if platform.system() == "Windows":
+            # Win32 virtual key map for common single keys
+            vk_map = {
+                "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73,
+                "f5": 0x74, "f6": 0x75, "f7": 0x76, "f8": 0x77,
+                "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+                "insert": 0x2D, "pause": 0x13, "scroll lock": 0x91,
+                "space": 0x20,
+            }
+            mod_map = {"alt": 0x0001, "ctrl": 0x0002, "control": 0x0002, "shift": 0x0004, "win": 0x0008}
+            MOD_NOREPEAT = 0x4000
+            WM_HOTKEY = 0x0312
+
+            def _parse_hotkey(spec: str) -> Optional[tuple[int, int]]:
+                parts = [p.strip().lower() for p in spec.split("+") if p.strip()]
+                if not parts:
+                    return None
+                mods = MOD_NOREPEAT
+                key_part = parts[-1]
+                for p in parts[:-1]:
+                    if p not in mod_map:
+                        return None
+                    mods |= mod_map[p]
+                vk = vk_map.get(key_part)
+                if vk is None and len(key_part) == 1 and key_part.isalnum():
+                    vk = ord(key_part.upper())
+                if vk is None:
+                    return None
+                return mods, vk
+
+            targets = [primary]
             if primary != "ctrl+alt+space":
-                try:
-                    keyboard.add_hotkey("ctrl+alt+space", self.trigger_listen)
-                    self.logger.info("Registered backup hotkey: CTRL+ALT+SPACE")
-                except Exception:
-                    pass
-        except Exception as exc:
-            self.logger.warning("Global hotkey unavailable (%s).", exc)
+                targets.append("ctrl+alt+space")
+
+            parsed_targets: list[tuple[int, str, int, int]] = []
+            for idx, spec in enumerate(targets, start=1):
+                parsed = _parse_hotkey(spec)
+                if parsed:
+                    parsed_targets.append((idx, spec, parsed[0], parsed[1]))
+
+            if parsed_targets:
+                ready = threading.Event()
+
+                def _hotkey_pump() -> None:
+                    import ctypes
+                    from ctypes import wintypes
+
+                    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+                    active_ids: list[int] = []
+                    for hk_id, spec, mods, vk in parsed_targets:
+                        if user32.RegisterHotKey(None, hk_id, mods, vk):
+                            active_ids.append(hk_id)
+                            registered_native.add(spec)
+                            self.logger.info("Registered native Windows hotkey: %s", spec.upper())
+                        else:
+                            self.logger.warning(
+                                "Native Windows hotkey %s is in use by another app; trying fallback hook.",
+                                spec.upper(),
+                            )
+                    ready.set()
+                    if not active_ids:
+                        return
+                    try:
+                        msg = wintypes.MSG()
+                        while not self.stop_event.is_set():
+                            # PeekMessageW keeps shutdown responsive
+                            if user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                                if msg.message == WM_HOTKEY and msg.wParam in active_ids:
+                                    self.logger.info("Hotkey triggered (id=%s)", msg.wParam)
+                                    self.trigger_listen()
+                            else:
+                                time.sleep(0.03)
+                    finally:
+                        for hk_id in active_ids:
+                            user32.UnregisterHotKey(None, hk_id)
+
+                threading.Thread(target=_hotkey_pump, daemon=True).start()
+                ready.wait(timeout=1.0)
+
+        # Fallback to `keyboard` library for any hotkey not handled natively
+        remaining = [spec for spec in dict.fromkeys([primary, "ctrl+alt+space"]) if spec not in registered_native]
+        if remaining:
+            try:
+                import keyboard  # type: ignore
+
+                for spec in remaining:
+                    keyboard.add_hotkey(spec, self.trigger_listen)
+                    self.logger.info("Registered fallback hotkey: %s", spec.upper())
+            except Exception as exc:
+                self.logger.warning("Fallback hotkey unavailable (%s).", exc)
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
     def start(self) -> None:

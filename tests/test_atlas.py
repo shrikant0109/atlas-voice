@@ -218,10 +218,17 @@ class TestFileActions(unittest.TestCase):
 class TestConfig(unittest.TestCase):
     def test_load_config_reads_project_json(self) -> None:
         cfg = load_config()
-        self.assertEqual(cfg.gemini_model, "gemini-helium")
+        self.assertEqual(cfg.gemini_model, "gemini-3.5-flash-lite")
         self.assertIn("hey atlas", cfg.wake_words)
         self.assertIn("chrome", cfg.app_aliases)
         self.assertIn("hey argon", cfg.wake_words)
+        self.assertEqual(cfg.push_to_talk_hotkey, "f9")
+        self.assertEqual(cfg.stt_engine, "google")
+
+    def test_fast_thinking_levels(self) -> None:
+        self.assertEqual(AtlasBrain._fast_gen_config("gemini-3.5-flash-lite")["thinking_level"], "minimal")
+        self.assertEqual(AtlasBrain._fast_gen_config("gemini-4-hydrogen")["thinking_level"], "low")
+        self.assertEqual(AtlasBrain._fast_gen_config("gemini-helium")["thinking_level"], "low")
 
 
 class TestSpokenFeedback(unittest.TestCase):

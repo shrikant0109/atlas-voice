@@ -54,6 +54,29 @@ class FastCommandRouter:
         ):
             return FastResult(True, "", control="whatsapp_reply_flow")
 
+        # ── Instant greetings & info (0ms, no API call) ──────────────────────
+        if text in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
+            name = getattr(self.apps.config, "assistant_name", "Argon")
+            return FastResult(True, f"Hi! I am {name}. How can I help you?")
+        if text in {"who are you", "what is your name", "what's your name"}:
+            name = getattr(self.apps.config, "assistant_name", "Argon")
+            return FastResult(True, f"I am {name}, your voice assistant.")
+        if text in {"close window", "close this", "close this window"}:
+            self.inputs.press_hotkey(["alt", "f4"])
+            return FastResult(True, "Closed the active window.")
+        if text in {"open downloads", "show downloads"}:
+            import os
+            os.startfile(str(os.path.join(os.path.expanduser("~"), "Downloads"))) if hasattr(os, "startfile") else None
+            return FastResult(True, "Opening Downloads.")
+        if text in {"open documents", "show documents"}:
+            import os
+            os.startfile(str(os.path.join(os.path.expanduser("~"), "Documents"))) if hasattr(os, "startfile") else None
+            return FastResult(True, "Opening Documents.")
+        if text in {"open desktop", "show desktop folder"}:
+            import os
+            os.startfile(str(os.path.join(os.path.expanduser("~"), "Desktop"))) if hasattr(os, "startfile") else None
+            return FastResult(True, "Opening Desktop folder.")
+
         # ── Volume ───────────────────────────────────────────────────────────
         m = re.match(r"^(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$", text)
         if m:

@@ -506,12 +506,23 @@ class AtlasBrain:
 
             self._client = genai.Client(
                 api_key=self.config.gemini_api_key,
-                http_options={"timeout": 20_000},
+                http_options={"timeout": 10_000},
             )
         return self._client
 
+    @staticmethod
+    def _fast_gen_config(model_name: str, max_output_tokens: int = 400) -> Dict[str, Any]:
+        """Pick the lowest-latency supported thinking_level per model family."""
+        cfg: Dict[str, Any] = {"max_output_tokens": max_output_tokens}
+        low_m = model_name.lower()
+        if "flash-lite" in low_m or "3.6-flash" in low_m or "3-flash" in low_m:
+            cfg["thinking_level"] = "minimal"
+        elif "gemini-4" in low_m or "helium" in low_m:
+            cfg["thinking_level"] = "low"
+        return cfg
+
     def _create_with_fallback(self, client, kwargs: Dict[str, Any]):
-        """Try primary Gemini model, quickly falling back on transient 503/429/timeout errors."""
+        """Try fastest Gemini model first, falling back immediately on transient 503/429/timeout errors."""
         candidates = [self.config.gemini_model]
         for m in self.config.fallback_models:
             if m and m not in candidates:
@@ -521,11 +532,15 @@ class AtlasBrain:
         for idx, model_name in enumerate(candidates):
             call_kwargs = dict(kwargs)
             call_kwargs["model"] = model_name
-            # previous_interaction_id may belong to another model if falling back; drop it on fallback retry.
+            max_tok = int((call_kwargs.get("generation_config") or {}).get("max_output_tokens", 400))
+            call_kwargs["generation_config"] = self._fast_gen_config(model_name, max_tok)
             if idx > 0 and "previous_interaction_id" in call_kwargs:
                 call_kwargs.pop("previous_interaction_id", None)
             try:
-                return client.interactions.create(**call_kwargs)
+                t0 = time.monotonic()
+                resp = client.interactions.create(**call_kwargs)
+                logger.info("AI replied via %s in %.2fs", model_name, time.monotonic() - t0)
+                return resp
             except Exception as exc:
                 msg = str(exc).lower()
                 is_transient = any(
@@ -534,7 +549,7 @@ class AtlasBrain:
                 last_exc = exc
                 if not is_transient or idx == len(candidates) - 1:
                     raise
-                logger.warning("Model %s unavailable (%s); trying fallback %s...", model_name, exc, candidates[idx + 1])
+                logger.warning("Model %s unavailable (%s); switching immediately to %s...", model_name, exc, candidates[idx + 1])
         raise last_exc  # type: ignore[misc]
 
     def reset_context(self) -> None:
