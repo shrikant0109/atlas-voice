@@ -1,0 +1,350 @@
+"""Main application orchestrator for Atlas Voice."""
+
+from __future__ import annotations
+
+import logging
+import queue
+import re
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+from .actions.apps import AppActions
+from .actions.files_shell import FileAndShellActions
+from .actions.input_ctrl import InputActions
+from .actions.system_ctrl import SystemActions
+from .brain import AtlasBrain
+from .config import AtlasConfig, load_config
+from .fast_commands import FastCommandRouter
+from .hud import AtlasHUD
+from .safety import SafetyGuard
+from .speech import SpeechEngine
+
+
+def _setup_logging(config: AtlasConfig) -> None:
+    Path(config.log_file).parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=[
+            logging.FileHandler(config.log_file, encoding="utf-8"),
+            logging.StreamHandler(sys.stdout),
+        ],
+    )
+
+
+class AtlasApp:
+    """Coordinates wake-word listening, hotkey trigger, fast router, Gemini brain, TTS, and HUD."""
+
+    def __init__(self, config: AtlasConfig) -> None:
+        self.config = config
+        self.logger = logging.getLogger("atlas.app")
+
+        self.stop_event = threading.Event()
+        self.paused = threading.Event()
+        self.manual_listen_event = threading.Event()
+        self.dictation_mode = False
+        self.follow_up_until = 0.0
+
+        self._cmd_lock = threading.Lock()
+        self._text_q: queue.Queue[str] = queue.Queue()
+
+        # Interactive confirmation synchronization (supports BOTH HUD buttons and voice yes/no)
+        self._confirm_lock = threading.Lock()
+        self._confirm_event = threading.Event()
+        self._confirm_result: Optional[bool] = None
+
+        # Wire subsystems
+        self.safety = SafetyGuard(config, confirm_cb=self._confirm_action)
+        self.apps = AppActions(config, self.safety)
+        self.inputs = InputActions()
+        self.system = SystemActions(config, self.safety)
+        self.files_shell = FileAndShellActions(config, self.safety)
+        self.fast = FastCommandRouter(self.apps, self.inputs, self.system)
+        self.speech = SpeechEngine(config)
+
+        self.hud: Optional[AtlasHUD] = None
+        if config.show_hud:
+            self.hud = AtlasHUD(
+                opacity=config.hud_opacity,
+                on_toggle_pause=self.toggle_pause,
+                on_trigger_listen=self.trigger_listen,
+                on_text_command=self.enqueue_text_command,
+                on_quit=self.shutdown,
+                on_confirm_choice=self.resolve_confirmation,
+            )
+
+        self.brain = AtlasBrain(
+            config=config,
+            apps=self.apps,
+            inputs=self.inputs,
+            system=self.system,
+            files_shell=self.files_shell,
+            on_action=self._on_action,
+        )
+
+    # ── Callbacks ────────────────────────────────────────────────────────────
+    def _set_state(self, state: str, label: str = "") -> None:
+        if self.hud:
+            self.hud.set_state(state, label)
+
+    def _on_action(self, desc: str) -> None:
+        self.logger.info("Action: %s", desc)
+        if self.hud:
+            self.hud.set_action(desc)
+
+    def toggle_pause(self) -> None:
+        if self.paused.is_set():
+            self.paused.clear()
+            self._set_state("idle")
+            if self.hud:
+                self.hud.set_paused(False)
+            self.speech.speak("Listening resumed.")
+        else:
+            self.paused.set()
+            self.follow_up_until = 0.0
+            self._set_state("paused")
+            if self.hud:
+                self.hud.set_paused(True)
+            self.speech.speak("Microphone paused.")
+
+    def trigger_listen(self) -> None:
+        if self.paused.is_set():
+            self.paused.clear()
+            if self.hud:
+                self.hud.set_paused(False)
+        self.manual_listen_event.set()
+
+    def enqueue_text_command(self, text: str) -> None:
+        self._text_q.put(text)
+
+    def resolve_confirmation(self, approved: bool) -> None:
+        self._confirm_result = bool(approved)
+        self._confirm_event.set()
+
+    def _confirm_action(self, title: str, detail: str) -> bool:
+        """Ask the user via HUD banner AND voice ('yes'/'no')."""
+        with self._confirm_lock:
+            self._confirm_result = None
+            self._confirm_event.clear()
+
+            self._set_state("confirm", title)
+            if self.hud:
+                self.hud.show_confirmation(title, detail)
+            self.speech.play_chime("confirm")
+            self.speech.speak(f"{title}. Say yes to approve or no to cancel.")
+
+            # Background voice listener for confirmation reply
+            voice_done = threading.Event()
+
+            def _listen_yes_no() -> None:
+                deadline = time.monotonic() + 25.0
+                while not self._confirm_event.is_set() and not self.stop_event.is_set() and time.monotonic() < deadline:
+                    pcm = self.speech.record_utterance(self._confirm_event, wait_timeout=1.5, max_seconds=4.0)
+                    if not pcm:
+                        continue
+                    heard = self.speech.transcribe(pcm).lower().strip()
+                    heard = re.sub(r"[.!?,]+", "", heard)
+                    self.logger.info("Confirmation heard: %s", heard)
+                    if any(w in heard.split() for w in ("yes", "approve", "confirm", "proceed", "yeah", "yep", "ok", "okay")):
+                        self.resolve_confirmation(True)
+                        return
+                    if any(w in heard.split() for w in ("no", "cancel", "stop", "abort", "nope", "deny")):
+                        self.resolve_confirmation(False)
+                        return
+                voice_done.set()
+
+            vt = threading.Thread(target=_listen_yes_no, daemon=True)
+            vt.start()
+
+            self._confirm_event.wait(timeout=30.0)
+            approved = bool(self._confirm_result)
+            self._confirm_event.set()
+
+            if self.hud:
+                self.hud.hide_confirmation()
+            self._set_state("thinking")
+            self.speech.play_chime("wake" if approved else "cancel")
+            return approved
+
+    # ── Command handling ─────────────────────────────────────────────────────
+    def handle_command(self, text: str) -> None:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        with self._cmd_lock:
+            self.logger.info("Command: %s", cleaned)
+            if self.hud:
+                self.hud.set_transcript(cleaned)
+
+            # Dictation mode types everything directly until user says "stop dictation"
+            if self.dictation_mode:
+                low = re.sub(r"[.!?,]+$", "", cleaned.lower()).strip()
+                if low in {"stop dictation", "exit dictation", "end dictation"}:
+                    self.dictation_mode = False
+                    self._respond("Dictation mode off.")
+                    return
+                res = self.inputs.type_text(cleaned + " ")
+                if not res.get("ok"):
+                    self._respond(res.get("error", "Typing failed."))
+                self.follow_up_until = time.monotonic() + 20.0
+                return
+
+            self._set_state("thinking")
+
+            # 1. Instant local fast-path router
+            fast_res = self.fast.try_handle(cleaned)
+            if fast_res.handled:
+                if fast_res.control == "dictation_on":
+                    self.dictation_mode = True
+                    self.follow_up_until = time.monotonic() + 60.0
+                elif fast_res.control == "dictation_off":
+                    self.dictation_mode = False
+                elif fast_res.control == "sleep_mode":
+                    self.follow_up_until = 0.0
+                elif fast_res.control == "reset_context":
+                    self.brain.reset_context()
+                elif fast_res.control == "exit":
+                    self._respond(fast_res.reply, block=True)
+                    self.shutdown()
+                    return
+                self._respond(fast_res.reply)
+                if fast_res.control != "sleep_mode":
+                    self.follow_up_until = time.monotonic() + self.config.follow_up_seconds
+                return
+
+            # 2. Gemini Interactions API brain for natural, multi-step, or visual commands
+            reply = self.brain.process(cleaned)
+            self._respond(reply)
+            self.follow_up_until = time.monotonic() + self.config.follow_up_seconds
+
+    def _respond(self, reply: str, block: bool = False) -> None:
+        self.logger.info("Atlas: %s", reply)
+        if self.hud:
+            self.hud.set_reply(reply)
+        self._set_state("speaking")
+        self.speech.speak(reply, block=block)
+        if self.dictation_mode:
+            self._set_state("dictating")
+        elif time.monotonic() < self.follow_up_until:
+            self._set_state("listening", "Listening (follow-up)...")
+        else:
+            self._set_state("idle")
+
+    # ── Background loops ─────────────────────────────────────────────────────
+    def _text_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                cmd = self._text_q.get(timeout=0.3)
+            except queue.Empty:
+                continue
+            self.handle_command(cmd)
+
+    def _voice_loop(self) -> None:
+        try:
+            self.speech.start_mic()
+        except Exception as exc:
+            self.logger.error("Could not start microphone: %s", exc)
+            self._set_state("error", "No mic found")
+            if self.hud:
+                self.hud.set_reply(f"Microphone error: {exc}. You can still type commands in the drawer.")
+            return
+
+        mode_msg = (
+            "offline Vosk wake word" if self.speech.has_offline_wake_word else "energy-gated wake word"
+        )
+        self.logger.info("Atlas ready (%s; wake words=%s)", mode_msg, self.config.wake_words)
+        if self.hud:
+            self.hud.set_reply(
+                f"Ready ({mode_msg}). Say '{self.config.wake_words[0]}' or press {self.config.push_to_talk_hotkey}."
+            )
+        self.speech.speak(f"Atlas is ready. Say {self.config.wake_words[0]} anytime.")
+
+        while not self.stop_event.is_set():
+            if self.paused.is_set() or self._confirm_lock.locked():
+                time.sleep(0.15)
+                continue
+
+            # Active follow-up / dictation / manual push-to-talk
+            if self.manual_listen_event.is_set() or self.dictation_mode or time.monotonic() < self.follow_up_until:
+                was_manual = self.manual_listen_event.is_set()
+                self.manual_listen_event.clear()
+                if was_manual:
+                    self.speech.play_chime("wake")
+                self._set_state("dictating" if self.dictation_mode else "listening")
+                wait = 6.0 if was_manual else max(1.0, min(self.follow_up_until - time.monotonic(), 5.0))
+                pcm = self.speech.record_utterance(self.stop_event, wait_timeout=wait)
+                if pcm:
+                    self._set_state("thinking", "Transcribing...")
+                    text = self.speech.transcribe(pcm)
+                    if text:
+                        self.handle_command(text)
+                    else:
+                        if was_manual:
+                            self.speech.speak("I didn't catch that.")
+                elif not self.dictation_mode and time.monotonic() >= self.follow_up_until:
+                    self._set_state("idle")
+                continue
+
+            # Always-listening wake word mode
+            self._set_state("idle")
+            trailing = self.speech.listen_for_wake_word(self.stop_event)
+            if self.stop_event.is_set() or self.paused.is_set() or trailing is None:
+                continue
+
+            self.speech.play_chime("wake")
+            if trailing:
+                self.handle_command(trailing)
+            else:
+                self.manual_listen_event.set()
+
+    def _register_hotkey(self) -> None:
+        try:
+            import keyboard  # type: ignore
+
+            keyboard.add_hotkey(self.config.push_to_talk_hotkey, self.trigger_listen)
+            self.logger.info("Registered global hotkey: %s", self.config.push_to_talk_hotkey)
+        except Exception as exc:
+            self.logger.warning("Global hotkey unavailable (%s).", exc)
+
+    # ── Lifecycle ────────────────────────────────────────────────────────────
+    def start(self) -> None:
+        self._register_hotkey()
+        threading.Thread(target=self._text_loop, daemon=True).start()
+        threading.Thread(target=self._voice_loop, daemon=True).start()
+
+        if self.hud:
+            self.hud.run()
+        else:
+            # Headless console mode
+            print(f"Atlas Voice running (headless). Wake words: {self.config.wake_words}. Press Ctrl+C to exit.")
+            try:
+                while not self.stop_event.is_set():
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                self.shutdown()
+
+    def shutdown(self) -> None:
+        if self.stop_event.is_set():
+            return
+        self.logger.info("Shutting down Atlas Voice...")
+        self.stop_event.set()
+        self._confirm_event.set()
+        self.speech.close()
+        if self.hud:
+            self.hud.stop()
+
+
+def main() -> None:
+    config = load_config()
+    _setup_logging(config)
+    app = AtlasApp(config)
+    signal.signal(signal.SIGINT, lambda *_a: app.shutdown())
+    app.start()
+
+
+if __name__ == "__main__":
+    main()
