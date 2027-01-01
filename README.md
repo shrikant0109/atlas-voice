@@ -1,114 +1,91 @@
-# Atlas Voice — Full-Laptop Voice Assistant for Windows 10/11
+# ARGON — JARVIS-Style Voice Assistant for Windows 10/11
 
-Control your entire Windows 10/11 laptop hands-free with your voice. Atlas combines **always-listening offline wake-word detection** (`"Hey Atlas"`), **instant local fast-path commands**, **Windows SAPI5 voice replies**, and **Gemini AI (`gemini-helium` via the Interactions API)** with tool-calling and live screen vision.
+![Argon AI Command Center](assets/argon-command-center.png)
 
-## Features
+Control your entire Windows 10/11 laptop hands-free with **Argon** (formerly Atlas Voice) — featuring a **live holographic JARVIS Command Center UI**, an **auto floating always-on-top AI pop-up**, **Phone ↔ Laptop Wi-Fi Remote Link (QR code + PIN)**, **WhatsApp read-ask-confirm-reply**, **native `F9` / `Ctrl+Alt+Space` global hotkeys**, and **Gemini AI (`gemini-3.5-flash-lite`)** with screen vision.
 
-- **Always Listening with Wake Word**: Say `"Hey Atlas"` (or `"Atlas"`) anytime — uses offline **Vosk** for near-zero CPU background listening, with an automatic energy-gated fallback and a global hotkey (`Ctrl+Alt+Space`).
-- **Follow-up Conversation Window**: Stay natural after Atlas replies — for 8 seconds you can say follow-up commands without repeating `"Hey Atlas"`.
-- **Hybrid Speed + Smarts**:
-  - **Instant local fast-path (<50ms)**: Volume, brightness, mute, play/pause, lock screen, screenshot, open/close apps, browser search, scroll, click, shortcuts, dictation, clock, battery — works even without internet or an API key.
-  - **Gemini AI brain (`gemini-helium`)**: Handles natural, multi-step, file, shell, and visual commands (*"Find my resume PDF and open it"*, *"What's on my screen right now?"*, *"Summarize the notes file on my Desktop"*).
-- **Full Laptop Control**:
-  - **Apps, Windows & Browser**: Open/close apps, list/focus/minimize/maximize/snap windows, open URLs, search Google/YouTube/GitHub/Wikipedia/Maps.
-  - **Mouse, Keyboard & Dictation**: Click, double-click, right-click, move, drag, scroll, type, copy/paste, hotkeys, and continuous dictation mode.
-  - **System Controls**: Exact volume & mute (`pycaw`), screen brightness, media keys, screenshots, battery/CPU/RAM/disk status, lock, sleep, restart, shutdown.
-  - **Files & Terminal**: List, search, read, write, copy, move/rename, Recycle Bin delete, and PowerShell/CMD execution.
-- **Built-in Safety Guardrails**:
-  - Risky shell commands, file deletions, sleep, restart, and shutdown **always require confirmation** — say **"Yes / Confirm"** or **"No / Cancel"**, or click **Approve / Cancel** on the floating HUD banner.
-  - Catastrophic commands (`format c:`, deleting `System32`, etc.) are hard-blocked.
-  - PyAutoGUI failsafe is enabled: slam your mouse to the **top-left corner** of the screen to instantly abort any automation.
-- **Floating Desktop HUD**: Always-on-top draggable pill showing status (`idle`, `listening`, `thinking`, `speaking`, `dictating`, `confirm`), expandable drawer with live transcript/action log, mic pause button, and a **typed command input** for quiet rooms.
+## Key Features
+
+- **Live JARVIS Command Center UI**: Rotating 3D wireframe neural sphere, live oscilloscope audio waveform, real-time `psutil` CPU/RAM/Disk/Network/Battery/Health gauge, live activity feed, quick controls, and emergency stop — opens automatically as a frameless Edge/Chrome desktop app.
+- **Auto Floating AI Pop-up**: Switch away to Chrome, WhatsApp, or VS Code and a compact glowing always-on-top **Argon** pop-up floats right over your screen. Click **`⤢`** anytime to return to the full Command Center.
+- **Phone ↔ Laptop Remote Link (No Extra App Needed)**:
+  - Open **Settings → Phone ↔ Laptop Remote Link** and scan the QR code with your Android or iPhone on the same Wi-Fi.
+  - Speak commands through your phone mic, tap remote controls (`Chrome`, `WhatsApp`, `Vol +/-`, `Mute`, `Brightness`, `Screenshot`, `Lock PC`), view your live laptop screen, push clipboard text/URLs, and approve/decline actions right from your phone.
+  - Protected with a rotating **6-digit pairing PIN** (localhost requires no PIN).
+- **Hands-Free WhatsApp Assistant**: Click **`💬 WhatsApp`** or say *"Hey Argon, check my WhatsApp"*. Argon reads the open chat on screen, speaks the latest message aloud, asks for your reply, confirms the exact recipient and text, and sends only after you approve.
+- **Instant Activation**:
+  - **Voice**: Energy-gated Google Speech (`en-IN`) wake word (`"Hey Argon"` / `"Hey Atlas"`), with offline **Vosk** backup.
+  - **Single key**: Native Windows `RegisterHotKey` for **`F9`** and **`Ctrl+Alt+Space`** (no admin needed).
+  - **One click**: Glowing **`🎙 F9`** button on both the Command Center and floating pop-up.
+- **Full Laptop Control + Safety Guardrails**:
+  - Open/close apps, switch/snap windows, search Google/YouTube/GitHub, mouse & keyboard automation, continuous dictation, volume (`pycaw`), brightness, media keys, screenshots, file search/edit/Recycle Bin delete, and PowerShell/CMD execution.
+  - Catastrophic shell commands are hard-blocked; risky commands, deletes, power actions, and WhatsApp replies always ask for confirmation (**voice "Yes"/"No"** or **HUD / phone Approve/Decline**).
+  - PyAutoGUI failsafe is enabled (slam mouse to top-left corner to abort).
 
 ---
 
 ## Quick Start (Windows 10/11)
 
-1. **Copy the `atlas_voice` folder** onto your Windows laptop (e.g., `C:\Users\<You>\atlas_voice`).
-2. Make sure **Python 3.10–3.12** is installed (with **"Add Python to PATH"** checked).
-3. Double-click **`setup_windows.bat`**.
-   - Creates `.venv` and installs all dependencies (uses `sounddevice` — no tricky PyAudio builds!).
-   - Creates `.env` from `.env.example`.
-   - Offers to download the ~40 MB offline Vosk English model for instant, low-CPU wake-word detection.
-4. Open **`.env`** and paste your Gemini API key:
+1. **Download or clone this repo**:
+   ```cmd
+   git clone https://github.com/shrikant0109/atlas-voice.git
+   cd atlas-voice
+   ```
+   *(Or click **Code → Download ZIP** and extract it.)*
+2. **Run one-click setup** (requires Python 3.10–3.13; detects both `python` and `py`):
+   ```cmd
+   setup_windows.bat
+   ```
+3. **Add your Gemini API key** to `.env` (free key: https://aistudio.google.com/apikey):
    ```env
    GEMINI_API_KEY=your_key_here
    ```
-   *(Get a key from https://aistudio.google.com/apikey — skip this step if you only want instant offline commands.)*
-5. Double-click **`run_atlas.bat`**.
+4. **Launch Argon**:
+   ```cmd
+   run_atlas.bat
+   ```
 
-### Optional: Auto-Start With Windows
-Press `Win + R`, type `shell:startup`, and place a shortcut to **`run_atlas_silent.vbs`** inside that folder. Atlas will launch quietly in the background every time you sign in.
+*(Optional auto-start on boot: press `Win + R` → `shell:startup` → add a shortcut to `run_atlas_silent.vbs`.)*
 
 ---
 
 ## Voice Command Examples
 
-### Instant Commands (Offline / <50ms)
-| Category | Say `"Hey Atlas, ..."` |
+| Category | Say `"Hey Argon, ..."` |
 |---|---|
-| Apps | `open Chrome`, `open VS Code`, `open Notepad`, `open Settings`, `close Spotify` |
-| Windows | `minimize window`, `maximize window`, `snap left`, `snap right`, `show desktop`, `switch to Chrome` |
-| Browser | `search Google for weather in Mumbai`, `search YouTube for lo-fi beats`, `open github.com` |
-| Volume | `set volume to 40`, `volume up`, `volume down`, `mute`, `unmute` |
-| Brightness | `set brightness to 70`, `brightness up`, `brightness down` |
-| Media | `play`, `pause`, `next track`, `previous track` |
-| System | `take a screenshot`, `battery status`, `what time is it`, `lock my laptop`, `sleep laptop` |
-| Mouse/Keys | `scroll down`, `scroll up`, `click`, `double click`, `right click`, `copy`, `paste`, `undo`, `save`, `new tab`, `close tab` |
+| WhatsApp | `check my WhatsApp`, `what is he saying on WhatsApp` |
+| Apps & Windows | `open Chrome`, `open VS Code`, `snap left`, `show desktop`, `close window` |
+| Vision & AI | `what's on my screen?`, `find my resume PDF in Downloads and open it` |
+| System | `set volume to 50`, `mute`, `brightness up`, `take a screenshot`, `battery status`, `lock my laptop` |
 | Dictation | `type Hello everyone`, `start dictation` → *(speak freely)* → `stop dictation` |
-| Controls | `go to sleep`, `new conversation`, `exit Atlas` |
-
-### Smart Natural Commands (Powered by Gemini)
-- *"Find my resume PDF in Downloads and open it."*
-- *"What's on my screen right now? Explain the error message."*
-- *"Create a note called todo.txt on my Desktop with milk, eggs, and call mom."*
-- *"Check how much RAM and free disk space I have."*
-- *"Run ipconfig and tell me my IP address."*
-- *"Open Chrome, snap it to the left, and open VS Code on the right."*
+| Identity | `change your name to Jarvis` *(updates wake word & saves to `config.json` live!)* |
 
 ---
 
-## Configuration
-
-Edit `.env` or `config.json` to customize:
-- `wake_words`: e.g., `["hey atlas", "atlas"]`
-- `push_to_talk_hotkey`: default `ctrl+alt+space`
-- `gemini_model`: default `gemini-helium`
-- `confirm_shell_commands`, `confirm_file_deletes`, `confirm_power_actions`: safety gates (recommended `true`)
-- `app_aliases`: add shortcuts for your own installed apps and paths
-
----
-
-## Project Layout
+## Architecture & Tests
 
 ```text
 atlas_voice/
 ├── atlas/
-│   ├── app.py            # Main orchestrator (wake loop, hotkey, confirmations, HUD)
-│   ├── brain.py          # Gemini Interactions API agent + tool declarations + screen vision
-│   ├── config.py         # .env & config.json loader
+│   ├── app.py            # Main orchestrator, native Win32 hotkeys, _MultiHUD sync
+│   ├── brain.py          # Gemini Interactions API (gemini-3.5-flash-lite + fast fallback)
+│   ├── config.py         # .env & config.json loader + live persistence
 │   ├── fast_commands.py  # Instant zero-latency local command router
-│   ├── hud.py            # Floating always-on-top Tkinter pill HUD
-│   ├── safety.py         # Shell/delete/power safety guardrails
-│   ├── speech.py         # sounddevice mic, Vosk offline wake word, STT, SAPI5 TTS
-│   └── actions/
-│       ├── apps.py       # App launching, window control, browser search
-│       ├── input_ctrl.py # Mouse, keyboard, dictation, clipboard
-│       ├── system_ctrl.py# Volume, brightness, media, power, screenshots, status
-│       └── files_shell.py# File operations and safe PowerShell/CMD runner
-├── tests/test_atlas.py   # Cross-platform unit tests
-├── download_vosk_model.py
-├── setup_windows.bat
-├── run_atlas.bat
-├── run_atlas_silent.vbs
-├── config.json
-├── .env.example
-└── requirements.txt
+│   ├── hud.py            # Always-on-top floating AI pop-up pill
+│   ├── safety.py         # Shell/delete/power confirmation guardrails
+│   ├── speech.py         # sounddevice mic, Google/Vosk hybrid STT, Windows SAPI TTS
+│   ├── ui_server.py      # Localhost/LAN API bridge, psutil telemetry, PIN auth
+│   ├── web/
+│   │   ├── index.html    # Holographic JARVIS Command Center UI
+│   │   └── mobile.html   # Phone ↔ Laptop mobile remote web app
+│   └── actions/          # apps.py, input_ctrl.py, system_ctrl.py, files_shell.py, whatsapp.py
+├── assets/argon-command-center.png
+├── tests/test_atlas.py
+├── setup_windows.bat / run_atlas.bat / run_atlas_silent.vbs
+└── config.json / .env.example / requirements.txt
 ```
 
-## Troubleshooting
-
-- **Microphone not detected**: Check Windows Settings → Privacy & security → Microphone → ensure desktop apps can access your microphone.
-- **No voice heard during confirmation**: You can always click **Approve (Yes)** or **Cancel (No)** directly on the floating HUD banner.
-- **Logs**: Check `%USERPROFILE%\.atlas_voice\atlas.log` for full diagnostics and action history.
-- **Run tests**: `python -m unittest discover -s tests -v`
+Run tests:
+```bash
+python -m unittest discover -s tests -v
+```

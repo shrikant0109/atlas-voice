@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import base64
 import collections
 import datetime
 import json
 import logging
 import os
 import platform
+import secrets
 import shutil
 import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +25,18 @@ from typing import Any, Callable, Deque, Dict, List, Optional
 logger = logging.getLogger("atlas.ui_server")
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+def get_lan_ip() -> str:
+    """Return the laptop's local Wi-Fi/LAN IPv4 address without sending network traffic."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        sock.close()
 
 
 class SystemTelemetry:
@@ -132,6 +147,9 @@ class ArgonUIServer:
         on_update_settings: Callable[[Dict[str, Any]], Dict[str, Any]],
         on_quit: Callable[[], None],
         on_ui_focus: Optional[Callable[[bool], None]] = None,
+        on_clipboard: Optional[Callable[[str, bool], Dict[str, Any]]] = None,
+        on_get_screen: Optional[Callable[[], Optional[Dict[str, str]]]] = None,
+        enable_phone_link: bool = True,
         port: int = 0,
     ) -> None:
         self._get_meta = get_meta
@@ -145,6 +163,9 @@ class ArgonUIServer:
         self._on_update_settings = on_update_settings
         self._on_quit = on_quit
         self._on_ui_focus = on_ui_focus
+        self._on_clipboard = on_clipboard
+        self._on_get_screen = on_get_screen
+        self._enable_phone_link = enable_phone_link
 
         self._lock = threading.Lock()
         self._state = "idle"
@@ -155,10 +176,19 @@ class ArgonUIServer:
         self._confirm: Optional[Dict[str, str]] = None
         self._telemetry = SystemTelemetry()
 
+        self._pairing_pin = f"{secrets.randbelow(900000) + 100000}"
+        self._lan_ip = get_lan_ip()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self.port: int = port
         self.url: str = ""
+        self.mobile_url: str = ""
+
+    def rotate_pin(self) -> str:
+        with self._lock:
+            self._pairing_pin = f"{secrets.randbelow(900000) + 100000}"
+            self.mobile_url = f"http://{self._lan_ip}:{self.port}/mobile?pin={self._pairing_pin}"
+            return self._pairing_pin
 
     # ── Thread-safe state updaters (matching AtlasHUD interface) ────────────
     def set_state(self, state: str, label: str = "") -> None:
@@ -214,7 +244,7 @@ class ArgonUIServer:
             self._messages.clear()
             self._actions.clear()
 
-    def get_snapshot(self) -> Dict[str, Any]:
+    def get_snapshot(self, include_pin: bool = False) -> Dict[str, Any]:
         with self._lock:
             base = {
                 "state": self._state,
@@ -224,8 +254,17 @@ class ArgonUIServer:
                 "actions": list(self._actions),
                 "confirm": dict(self._confirm) if self._confirm else None,
             }
+            phone_info: Dict[str, Any] = {
+                "enabled": self._enable_phone_link,
+                "lan_ip": self._lan_ip,
+                "port": self.port,
+            }
+            if include_pin:
+                phone_info["pin"] = self._pairing_pin
+                phone_info["url"] = self.mobile_url
         meta = self._get_meta()
         base.update(meta)
+        base["phone_link"] = phone_info
         base["system"] = self._telemetry.snapshot()
         return base
 
@@ -235,13 +274,38 @@ class ArgonUIServer:
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, fmt: str, *args: Any) -> None:
-                # Silence noisy polling logs
                 return
+
+            def _is_local(self) -> bool:
+                ip = (self.client_address[0] if self.client_address else "")
+                return ip in {"127.0.0.1", "::1", "localhost"}
+
+            def _is_authorized(self) -> bool:
+                if self._is_local():
+                    return True
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                pin = (self.headers.get("X-Argon-Pin") or (qs.get("pin") or [""])[0]).strip()
+                with parent._lock:
+                    expected = parent._pairing_pin
+                return bool(pin) and secrets.compare_digest(pin, expected)
 
             def _send_json(self, payload: Dict[str, Any], code: int = 200) -> None:
                 raw = json.dumps(payload).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _send_html(self, filename: str) -> None:
+                target = WEB_DIR / filename
+                if not target.exists():
+                    self.send_error(HTTPStatus.NOT_FOUND, "UI file not found")
+                    return
+                raw = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
@@ -260,30 +324,52 @@ class ArgonUIServer:
 
             def do_GET(self) -> None:
                 path = self.path.split("?", 1)[0]
-                if path == "/api/state":
-                    self._send_json(parent.get_snapshot())
-                    return
-                if path in {"/", "/index.html"}:
-                    index_file = WEB_DIR / "index.html"
-                    if not index_file.exists():
-                        self.send_error(HTTPStatus.NOT_FOUND, "UI file not found")
-                        return
-                    raw = index_file.read_bytes()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.end_headers()
-                    self.wfile.write(raw)
-                    return
                 if path == "/favicon.ico":
                     self.send_response(HTTPStatus.NO_CONTENT)
                     self.end_headers()
+                    return
+                if path in {"/mobile", "/mobile.html"}:
+                    self._send_html("mobile.html")
+                    return
+                if path == "/api/state":
+                    if not self._is_authorized():
+                        self._send_json({"ok": False, "error": "Pairing PIN required"}, 401)
+                        return
+                    self._send_json(parent.get_snapshot(include_pin=self._is_local()))
+                    return
+                if path == "/api/screen.jpg":
+                    if not self._is_authorized():
+                        self._send_json({"ok": False, "error": "Pairing PIN required"}, 401)
+                        return
+                    if parent._on_get_screen is None:
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                        return
+                    shot = parent._on_get_screen()
+                    if not shot or not shot.get("data"):
+                        self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Screen capture failed")
+                        return
+                    jpg = base64.b64decode(shot["data"])
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(jpg)))
+                    self.end_headers()
+                    self.wfile.write(jpg)
+                    return
+                if path in {"/", "/index.html"}:
+                    if not self._is_local():
+                        # Phone/LAN visitors go straight to the mobile remote app!
+                        self._send_html("mobile.html")
+                        return
+                    self._send_html("index.html")
                     return
                 self.send_error(HTTPStatus.NOT_FOUND)
 
             def do_POST(self) -> None:
                 path = self.path.split("?", 1)[0]
+                if not self._is_authorized():
+                    self._send_json({"ok": False, "error": "Pairing PIN required"}, 401)
+                    return
                 body = self._read_json()
 
                 if path == "/api/listen":
@@ -295,9 +381,22 @@ class ArgonUIServer:
                     if not text:
                         self._send_json({"ok": False, "error": "Empty command"}, 400)
                         return
-                    parent.set_action(f"Running: {text}")
+                    src = "Phone" if not self._is_local() else "UI"
+                    parent.set_action(f"{src}: {text}")
                     threading.Thread(target=parent._on_command, args=(text,), daemon=True).start()
                     self._send_json({"ok": True})
+                    return
+                if path == "/api/clipboard":
+                    text = str(body.get("text") or "").strip()
+                    open_url = bool(body.get("open_url"))
+                    if not text:
+                        self._send_json({"ok": False, "error": "Empty text"}, 400)
+                        return
+                    if parent._on_clipboard is not None:
+                        res = parent._on_clipboard(text, open_url)
+                        self._send_json(res, 200 if res.get("ok") else 400)
+                    else:
+                        self._send_json({"ok": False, "error": "Clipboard handler unavailable"}, 501)
                     return
                 if path == "/api/confirm":
                     approved = bool(body.get("approved"))
@@ -321,11 +420,24 @@ class ArgonUIServer:
                     threading.Thread(target=parent._on_reset_context, daemon=True).start()
                     self._send_json({"ok": True})
                     return
+                if path == "/api/new_pin":
+                    if not self._is_local():
+                        self._send_json({"ok": False, "error": "Local only"}, 403)
+                        return
+                    pin = parent.rotate_pin()
+                    self._send_json({"ok": True, "pin": pin, "url": parent.mobile_url})
+                    return
                 if path == "/api/rename":
+                    if not self._is_local():
+                        self._send_json({"ok": False, "error": "Local only"}, 403)
+                        return
                     res = parent._on_rename(str(body.get("name") or ""))
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
                 if path == "/api/settings":
+                    if not self._is_local():
+                        self._send_json({"ok": False, "error": "Local only"}, 403)
+                        return
                     res = parent._on_update_settings(body)
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
@@ -341,18 +453,25 @@ class ArgonUIServer:
                     self._send_json({"ok": True})
                     return
                 if path == "/api/quit":
+                    if not self._is_local():
+                        self._send_json({"ok": False, "error": "Local only"}, 403)
+                        return
                     self._send_json({"ok": True})
                     threading.Thread(target=parent._on_quit, daemon=True).start()
                     return
 
                 self.send_error(HTTPStatus.NOT_FOUND)
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        bind_host = "0.0.0.0" if self._enable_phone_link else "127.0.0.1"
+        self._server = ThreadingHTTPServer((bind_host, self.port), Handler)
         self.port = int(self._server.server_address[1])
         self.url = f"http://127.0.0.1:{self.port}"
+        self.mobile_url = f"http://{self._lan_ip}:{self.port}/mobile?pin={self._pairing_pin}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
         logger.info("Argon JARVIS Command Center running at %s", self.url)
+        if self._enable_phone_link:
+            logger.info("Phone Link ready (same Wi-Fi): %s  (PIN: %s)", self.mobile_url, self._pairing_pin)
         return self.url
 
     def open_window(self) -> None:

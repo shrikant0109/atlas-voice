@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="theme-color" content="#020814" />
+<title>ARGON Mobile Remote</title>
+<style>
+  :root {
+    --bg: #020814;
+    --panel: rgba(6, 24, 52, 0.85);
+    --cyan: #00e5ff;
+    --blue: #0ea5e9;
+    --green: #10b981;
+    --gold: #fbbf24;
+    --red: #ef4444;
+    --text: #e6f7ff;
+    --muted: #7aa6c9;
+    --border: rgba(0, 229, 255, 0.34);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    background: radial-gradient(circle at 50% 0%, rgba(0, 140, 255, 0.25), #020814 60%);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    min-height: 100vh;
+    padding: 12px 12px 24px;
+  }
+  .hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    margin-bottom: 12px;
+    box-shadow: 0 0 18px rgba(0, 229, 255, 0.2);
+  }
+  .hdr h1 { font-size: 17px; letter-spacing: 2.5px; color: #fff; }
+  .hdr small { font-size: 10px; color: var(--muted); letter-spacing: 1.2px; display: block; }
+  .pill {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    padding: 5px 10px;
+    border-radius: 12px;
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.5);
+  }
+  .pill.err { color: #fca5a5; background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.6); }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 12px;
+    box-shadow: 0 0 16px rgba(0, 229, 255, 0.12);
+  }
+  .title {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.6px;
+    color: var(--cyan);
+    text-transform: uppercase;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* Hero voice mic button */
+  .mic-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 0; }
+  .mic-btn {
+    width: 96px;
+    height: 96px;
+    border-radius: 50%;
+    border: 2px solid var(--cyan);
+    background: radial-gradient(circle, rgba(0, 229, 255, 0.35), rgba(3, 14, 34, 0.95));
+    color: #fff;
+    font-size: 36px;
+    box-shadow: 0 0 28px rgba(0, 229, 255, 0.55);
+    cursor: pointer;
+    transition: transform 0.12s ease;
+  }
+  .mic-btn.active {
+    border-color: var(--green);
+    box-shadow: 0 0 36px rgba(16, 185, 129, 0.9);
+    transform: scale(1.06);
+  }
+  .mic-status { font-size: 12px; color: #cdeaff; text-align: center; }
+
+  .input-row { display: flex; gap: 8px; margin-top: 8px; }
+  .inp {
+    flex: 1;
+    background: rgba(2, 10, 24, 0.92);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: #fff;
+    font-size: 14px;
+    outline: none;
+  }
+  .send {
+    background: linear-gradient(90deg, #0ea5e9, #00e5ff);
+    border: none;
+    border-radius: 8px;
+    padding: 0 16px;
+    color: #021022;
+    font-weight: 800;
+    font-size: 13px;
+  }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; }
+  .stat {
+    background: rgba(2, 12, 28, 0.72);
+    border: 1px solid rgba(0, 229, 255, 0.18);
+    border-radius: 8px;
+    padding: 8px 4px;
+  }
+  .stat .v { font-size: 15px; font-weight: 800; color: #fff; }
+  .stat .k { font-size: 9px; letter-spacing: 0.8px; color: var(--muted); margin-top: 2px; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .btn {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.2), rgba(4, 24, 54, 0.92));
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    border-radius: 8px;
+    padding: 12px 6px;
+    color: #e6f7ff;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+    cursor: pointer;
+  }
+  .btn:active { transform: scale(0.96); }
+  .btn.wa { border-color: rgba(16, 185, 129, 0.6); }
+  .btn.danger { border-color: rgba(239, 68, 68, 0.65); color: #fca5a5; }
+
+  .confirm-card { display: none; border-color: var(--red); background: rgba(58, 12, 22, 0.92); }
+  .confirm-card.show { display: block; }
+  .confirm-detail { font-family: monospace; font-size: 12px; background: rgba(0,0,0,0.35); padding: 8px; border-radius: 6px; margin-bottom: 10px; white-space: pre-wrap; }
+  .c-btns { display: flex; gap: 8px; }
+  .c-btns button { flex: 1; padding: 11px; border: none; border-radius: 8px; font-weight: 800; font-size: 13px; }
+  .yes { background: var(--green); color: #022c22; }
+  .no { background: var(--red); color: #fff; }
+
+  .screen-img { width: 100%; border-radius: 8px; border: 1px solid var(--border); display: none; margin-top: 8px; }
+  .screen-img.show { display: block; }
+
+  .chat { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  .msg { padding: 7px 9px; border-radius: 7px; font-size: 12px; line-height: 1.35; }
+  .msg.user { background: rgba(16, 185, 129, 0.14); border-left: 2px solid var(--green); }
+  .msg.assistant { background: rgba(0, 140, 255, 0.14); border-left: 2px solid var(--cyan); }
+  .msg b { display: block; font-size: 9px; letter-spacing: 0.8px; color: var(--muted); margin-bottom: 2px; }
+
+  .pin-overlay {
+    position: fixed; inset: 0; background: rgba(2, 8, 20, 0.96);
+    display: none; align-items: center; justify-content: center; padding: 20px; z-index: 99;
+  }
+  .pin-overlay.show { display: flex; }
+</style>
+</head>
+<body>
+  <header class="hdr">
+    <div>
+      <h1 id="m-name">ARGON</h1>
+      <small>PHONE ↔ LAPTOP LINK</small>
+    </div>
+    <div class="pill" id="m-pill">CONNECTED</div>
+  </header>
+
+  <section class="card confirm-card" id="confirm-card">
+    <div class="title" style="color:#fda4af;">Approval Needed</div>
+    <div style="font-weight:700;font-size:13px;margin-bottom:6px;" id="c-title"></div>
+    <div class="confirm-detail" id="c-detail"></div>
+    <div class="c-btns">
+      <button class="yes" id="c-yes">✓ Approve</button>
+      <button class="no" id="c-no">✕ Decline</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="mic-wrap">
+      <button class="mic-btn" id="mic-btn" aria-label="Speak command">🎙</button>
+      <div class="mic-status" id="mic-status">Tap mic to speak from your phone → laptop</div>
+    </div>
+    <div class="input-row">
+      <input class="inp" id="cmd-inp" placeholder="Type command for your laptop..." />
+      <button class="send" id="cmd-send">Send</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="title"><span>Live Laptop Telemetry</span><span id="m-host">—</span></div>
+    <div class="stats">
+      <div class="stat"><div class="v" id="st-cpu">0%</div><div class="k">CPU</div></div>
+      <div class="stat"><div class="v" id="st-ram">0%</div><div class="k">RAM</div></div>
+      <div class="stat"><div class="v" id="st-disk">0%</div><div class="k">DISK</div></div>
+      <div class="stat"><div class="v" id="st-batt">—</div><div class="k">POWER</div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="title">Remote Controls</div>
+    <div class="grid">
+      <button class="btn" data-cmd="open chrome">🌐 Chrome</button>
+      <button class="btn wa" data-cmd="read whatsapp">💬 WhatsApp</button>
+      <button class="btn" data-cmd="open vs code">💻 VS Code</button>
+      <button class="btn" data-cmd="volume up">🔊 Vol +</button>
+      <button class="btn" data-cmd="volume down">🔉 Vol -</button>
+      <button class="btn" data-cmd="mute">🔇 Mute</button>
+      <button class="btn" data-cmd="brightness up">☀ Bright +</button>
+      <button class="btn" data-cmd="play pause">⏯ Play/Pause</button>
+      <button class="btn" data-cmd="take a screenshot">📸 Shot</button>
+      <button class="btn" data-cmd="minimize all">🗕 Desktop</button>
+      <button class="btn" id="btn-laptop-mic">🎙 Laptop Mic</button>
+      <button class="btn danger" data-cmd="lock laptop">🔒 Lock PC</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="title"><span>Send Text / Link to Laptop</span></div>
+    <div class="input-row">
+      <input class="inp" id="clip-inp" placeholder="Paste link or text to push to laptop..." />
+      <button class="send" id="clip-send">Copy</button>
+    </div>
+    <div style="margin-top:8px;display:flex;gap:8px;">
+      <button class="btn" style="flex:1;padding:9px;" id="clip-open">🌐 Open URL on Laptop</button>
+      <button class="btn" style="flex:1;padding:9px;" id="btn-screen">👁 View Screen</button>
+    </div>
+    <img class="screen-img" id="screen-img" alt="Live laptop screen" />
+  </section>
+
+  <section class="card">
+    <div class="title">Live Conversation</div>
+    <div class="chat" id="chat"></div>
+  </section>
+
+  <div class="pin-overlay" id="pin-overlay">
+    <div class="card" style="width:100%;max-width:340px;text-align:center;">
+      <div class="title" style="justify-content:center;">Enter Laptop Pairing PIN</div>
+      <p style="font-size:12px;color:var(--muted);margin-bottom:12px;">Open Argon Settings on your laptop to view the 6-digit PIN or scan the QR code.</p>
+      <div class="input-row">
+        <input class="inp" id="pin-inp" inputmode="numeric" maxlength="6" placeholder="6-digit PIN" style="text-align:center;letter-spacing:4px;font-size:18px;" />
+        <button class="send" id="pin-save">Pair</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const urlPin = new URLSearchParams(location.search).get("pin");
+if (urlPin) localStorage.setItem("argon_pin", urlPin);
+const getPin = () => localStorage.getItem("argon_pin") || "";
+
+async function api(path, method = "GET", body = null) {
+  const headers = { "X-Argon-Pin": getPin() };
+  const opts = { method, headers };
+  if (body !== null) {
+    headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  if (r.status === 401) {
+    document.getElementById("pin-overlay").classList.add("show");
+    document.getElementById("m-pill").textContent = "PIN NEEDED";
+    document.getElementById("m-pill").classList.add("err");
+    throw new Error("Unauthorized");
+  }
+  document.getElementById("pin-overlay").classList.remove("show");
+  return r.json();
+}
+
+document.getElementById("pin-save").onclick = () => {
+  const p = document.getElementById("pin-inp").value.trim();
+  if (!p) return;
+  localStorage.setItem("argon_pin", p);
+  poll();
+};
+
+document.querySelectorAll("[data-cmd]").forEach(btn => {
+  btn.onclick = () => {
+    document.getElementById("mic-status").textContent = "Sent: " + btn.dataset.cmd;
+    api("/api/command", "POST", { text: btn.dataset.cmd }).catch(() => {});
+  };
+});
+
+document.getElementById("btn-laptop-mic").onclick = () => api("/api/listen", "POST", {}).catch(() => {});
+document.getElementById("c-yes").onclick = () => api("/api/confirm", "POST", { approved: true }).catch(() => {});
+document.getElementById("c-no").onclick = () => api("/api/confirm", "POST", { approved: false }).catch(() => {});
+
+const sendCmd = () => {
+  const inp = document.getElementById("cmd-inp");
+  const txt = inp.value.trim();
+  if (!txt) return;
+  inp.value = "";
+  document.getElementById("mic-status").textContent = "Sent: " + txt;
+  api("/api/command", "POST", { text: txt }).catch(() => {});
+};
+document.getElementById("cmd-send").onclick = sendCmd;
+document.getElementById("cmd-inp").addEventListener("keydown", e => { if (e.key === "Enter") sendCmd(); });
+
+document.getElementById("clip-send").onclick = () => {
+  const txt = document.getElementById("clip-inp").value.trim();
+  if (!txt) return;
+  api("/api/clipboard", "POST", { text: txt, open_url: false })
+    .then(() => { document.getElementById("mic-status").textContent = "Copied to laptop clipboard!"; })
+    .catch(() => {});
+};
+document.getElementById("clip-open").onclick = () => {
+  const txt = document.getElementById("clip-inp").value.trim();
+  if (!txt) return;
+  api("/api/clipboard", "POST", { text: txt, open_url: true })
+    .then(() => { document.getElementById("mic-status").textContent = "Opened URL on laptop!"; })
+    .catch(() => {});
+};
+
+document.getElementById("btn-screen").onclick = () => {
+  const img = document.getElementById("screen-img");
+  img.src = `/api/screen.jpg?pin=${encodeURIComponent(getPin())}&t=${Date.now()}`;
+  img.classList.add("show");
+};
+
+// Phone microphone via Web Speech API
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const micBtn = document.getElementById("mic-btn");
+if (SpeechRec) {
+  const rec = new SpeechRec();
+  rec.lang = "en-IN";
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  rec.onstart = () => { micBtn.classList.add("active"); document.getElementById("mic-status").textContent = "Listening on phone… speak now"; };
+  rec.onend = () => { micBtn.classList.remove("active"); };
+  rec.onerror = e => { document.getElementById("mic-status").textContent = "Mic error: " + e.error; };
+  rec.onresult = e => {
+    const txt = (e.results[0][0].transcript || "").trim();
+    if (txt) {
+      document.getElementById("mic-status").textContent = "Sent: " + txt;
+      api("/api/command", "POST", { text: txt }).catch(() => {});
+    }
+  };
+  micBtn.onclick = () => { try { rec.start(); } catch (_) {} };
+} else {
+  micBtn.onclick = () => {
+    document.getElementById("mic-status").textContent = "Triggered laptop mic!";
+    api("/api/listen", "POST", {}).catch(() => {});
+  };
+}
+
+let lastChatSig = "";
+async function poll() {
+  try {
+    const d = await api("/api/state");
+    document.getElementById("m-pill").textContent = (d.state || "READY").toUpperCase();
+    document.getElementById("m-pill").classList.remove("err");
+    document.getElementById("m-name").textContent = (d.assistant_name || "ARGON").toUpperCase();
+    const s = d.system || {};
+    document.getElementById("m-host").textContent = s.hostname || "LAPTOP";
+    document.getElementById("st-cpu").textContent = `${s.cpu ?? 0}%`;
+    document.getElementById("st-ram").textContent = `${s.memory ?? 0}%`;
+    document.getElementById("st-disk").textContent = `${s.disk ?? 0}%`;
+    document.getElementById("st-batt").textContent = s.has_battery ? `${s.battery}%` : "AC";
+
+    const cc = document.getElementById("confirm-card");
+    if (d.confirm) {
+      cc.classList.add("show");
+      document.getElementById("c-title").textContent = d.confirm.title || "Confirm";
+      document.getElementById("c-detail").textContent = d.confirm.detail || "";
+    } else {
+      cc.classList.remove("show");
+    }
+
+    const msgs = d.messages || [];
+    const sig = msgs.length + ":" + (msgs[msgs.length - 1]?.text || "");
+    if (sig !== lastChatSig) {
+      lastChatSig = sig;
+      const el = document.getElementById("chat");
+      el.innerHTML = msgs.slice(-15).map(m =>
+        `<div class="msg ${m.role}"><b>${m.role === "user" ? "YOU" : (d.assistant_name || "ARGON").toUpperCase()}</b>${String(m.text).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}</div>`
+      ).join("");
+      el.scrollTop = el.scrollHeight;
+    }
+  } catch (e) {
+    // Wait for PIN or next poll
+  }
+}
+setInterval(poll, 1200);
+poll();
+</script>
+</body>
+</html>

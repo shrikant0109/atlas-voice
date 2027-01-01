@@ -122,6 +122,9 @@ class AtlasApp:
                 on_update_settings=self._update_settings,
                 on_quit=self.shutdown,
                 on_ui_focus=self._on_ui_focus,
+                on_clipboard=self._handle_phone_clipboard,
+                on_get_screen=lambda: self.system.capture_screen_base64(max_width=1024),
+                enable_phone_link=True,
             )
             self.mini_pill = AtlasHUD(
                 assistant_name=config.assistant_name,
@@ -771,6 +774,19 @@ class AtlasApp:
             self._respond("Settings saved.")
         return {"ok": True, "updated": list(updates.keys())}
 
+    def _handle_phone_clipboard(self, text: str, open_url: bool = False) -> dict:
+        if open_url:
+            res = self.apps.open_url(text)
+            if res.get("ok"):
+                self._respond(f"Opened link from phone.")
+            return res
+        res = self.inputs.write_clipboard(text)
+        if res.get("ok"):
+            if self.hud:
+                self.hud.set_action(f"Phone clipboard: {text[:40]}")
+            self._respond("Copied text from phone to laptop clipboard.")
+        return res
+
     def _on_ui_focus(self, focused: bool) -> None:
         """Auto-hide the floating AI pop-up when Command Center is active; pop it up when user switches tabs/apps."""
         if self.mini_pill is None:
@@ -800,6 +816,8 @@ class AtlasApp:
             url = self.ui_server.start()
             self.ui_server.open_window()
             print(f"{self.config.assistant_name} Command Center running at {url} (Ctrl+C to quit)")
+            if self.ui_server.mobile_url:
+                print(f"Phone Link (same Wi-Fi): {self.ui_server.mobile_url}")
             if self.mini_pill is not None:
                 try:
                     self.mini_pill.run()

@@ -375,6 +375,23 @@ class TestUIServer(unittest.TestCase):
             )
             resp_pop = json.loads(urllib.request.urlopen(req_pop).read().decode("utf-8"))
             self.assertTrue(resp_pop["ok"])
+
+            mobile_html = urllib.request.urlopen(url + "/mobile").read().decode("utf-8")
+            self.assertIn("PHONE", mobile_html)
+            self.assertIn("mic-btn", mobile_html)
+
+            self.assertIn("phone_link", state)
+            self.assertTrue(state["phone_link"].get("pin"))
+
+            req_pin = urllib.request.Request(
+                url + "/api/new_pin",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            resp_pin = json.loads(urllib.request.urlopen(req_pin).read().decode("utf-8"))
+            self.assertTrue(resp_pin["ok"])
+            self.assertEqual(len(resp_pin["pin"]), 6)
         finally:
             srv.stop()
 

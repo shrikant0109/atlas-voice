@@ -815,6 +815,7 @@
           <div class="dev-row"><span>Voice Replies (SAPI)</span><span class="dev-state" id="c-tts"><span class="d"></span>On</span></div>
           <div class="dev-row"><span>WhatsApp Assistant</span><span class="dev-state"><span class="d"></span>Ready</span></div>
           <div class="dev-row"><span>Global Hotkeys</span><span class="dev-state" id="c-hk"><span class="d"></span>F9 / C+A+Sp</span></div>
+          <div class="dev-row"><span>Phone Link (Wi-Fi)</span><span class="dev-state" id="c-phone"><span class="d"></span>PIN Ready</span></div>
           <div class="dev-row"><span>Offline Vosk Backup</span><span class="dev-state" id="c-vosk"><span class="d"></span>Ready</span></div>
         </div>
       </section>
@@ -978,6 +979,22 @@
         <button class="emerg-btn emerg-stop" id="btn-quit-app">Quit Argon Completely</button>
       </div>
     </div>
+
+    <div class="panel" style="grid-column: 1 / -1;">
+      <div class="panel-title"><span>📱 Phone ↔ Laptop Remote Link (Same Wi-Fi)</span><span class="badge">PIN PROTECTED</span></div>
+      <div style="display:flex; gap:18px; align-items:center; flex-wrap:wrap;">
+        <img id="phone-qr" alt="Scan with phone camera" style="width:136px;height:136px;border-radius:6px;border:1px solid var(--border);background:#fff;padding:6px;" />
+        <div style="flex:1;min-width:240px;">
+          <p style="font-size:12px;color:var(--muted);margin-bottom:8px;">Scan this QR code with your phone's camera (or open the URL below) on the same Wi-Fi to control your laptop, speak commands, view screen, sync clipboard, and approve WhatsApp replies from your phone.</p>
+          <div style="font-family:Consolas,monospace;font-size:13px;color:var(--cyan);background:rgba(2,12,28,0.85);border:1px solid var(--border-soft);padding:8px 10px;border-radius:4px;margin-bottom:8px;user-select:text;" id="phone-url">Loading…</div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <span style="font-size:12px;color:var(--muted);">Pairing PIN: <strong id="phone-pin" style="color:#fff;letter-spacing:3px;font-size:15px;">------</strong></span>
+            <button class="pill-toggle on" id="btn-copy-phone-url">Copy Phone Link</button>
+            <button class="pill-toggle" id="btn-rotate-pin">↺ New PIN</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- BOTTOM DOCK -->
@@ -1130,6 +1147,15 @@ document.getElementById("btn-save-settings").onclick = async () => {
   });
 };
 
+document.getElementById("btn-copy-phone-url").onclick = () => {
+  const url = document.getElementById("phone-url").textContent;
+  if (url && url.startsWith("http")) navigator.clipboard?.writeText(url);
+};
+document.getElementById("btn-rotate-pin").onclick = async () => {
+  await post("/api/new_pin");
+  poll();
+};
+
 // Spacebar shortcut inside UI window when not typing
 document.addEventListener("keydown", e => {
   if (e.key === "F9") {
@@ -1232,6 +1258,20 @@ async function poll() {
     const voskEl = document.getElementById("c-vosk");
     voskEl.className = "dev-state" + (d.has_vosk ? "" : " warn");
     voskEl.innerHTML = `<span class="d"></span>${d.has_vosk ? "Ready" : "Unavailable"}`;
+
+    // Phone Link QR & PIN
+    const pl = d.phone_link || {};
+    const phoneEl = document.getElementById("c-phone");
+    if (phoneEl) {
+      phoneEl.className = "dev-state" + (pl.enabled ? "" : " warn");
+      phoneEl.innerHTML = `<span class="d"></span>${pl.enabled ? (pl.pin ? "PIN " + pl.pin : "Ready") : "Off"}`;
+    }
+    if (pl.url && document.getElementById("phone-url").textContent !== pl.url) {
+      document.getElementById("phone-url").textContent = pl.url;
+      document.getElementById("phone-pin").textContent = pl.pin || "------";
+      document.getElementById("phone-qr").src =
+        "https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=" + encodeURIComponent(pl.url);
+    }
 
     // Dock toggles
     document.getElementById("tgl-tts").classList.toggle("on", !!d.tts_enabled);
